@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101b3c">
+  <title>PrintFlow — Printing Business Management</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-mark" id="brandIcon"></span>
+      <span>PrintFlow<small>PRINTING BUSINESS SYSTEM</small></span>
+    </div>
+    <div class="nav-label">Workspace</div>
+    <nav class="nav" id="navigation"></nav>
+    <div class="sidebar-bottom">
+      <div class="help-card"><strong>Need a hand?</strong><p>Visit our help center to get started.</p><button>Open help center ↗</button></div>
+      <div class="profile">
+        <div class="avatar">JD</div>
+        <div class="profile-copy"><div class="profile-name">Jordan Davis</div><div class="profile-role">Store Administrator</div></div>
+      </div>
+    </div>
+  </aside>
+  <main class="main">
+    <header class="topbar">
+      <div class="crumb">Workspace&nbsp; / &nbsp;<b id="crumb">Dashboard</b></div>
+      <div class="top-actions">
+        <button class="icon-button" title="Search" onclick="focusSearch()"><span id="searchIcon"></span></button>
+        <button class="icon-button" title="Notifications" onclick="showToast('You’re all caught up!')"><span id="bellIcon"></span><i class="notify-dot"></i></button>
+        <div class="top-user"><div class="avatar">JD</div><div class="profile-copy"><div class="profile-name" style="color:#29344f">Jordan Davis</div><div class="profile-role">Administrator</div></div></div>
+      </div>
+    </header>
+    <div class="content">
+      <section id="dashboardView" class="module-view active"></section>
+      <section id="ordersView" class="module-view"></section>
+      <section id="inventoryView" class="module-view"></section>
+      <section id="customersView" class="module-view"></section>
+      <section id="salesView" class="module-view"></section>
+      <section id="settingsView" class="module-view"></section>
+    </div>
+  </main>
+  <div class="overlay" id="modalOverlay" onclick="if(event.target===this)closeModal()"><div class="modal" id="modal"></div></div>
+  <div class="toast" id="toast"></div>
+  <script src="app.js"></script>
+</body>
+</html>
