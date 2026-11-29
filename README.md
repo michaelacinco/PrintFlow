@@ -11,21 +11,24 @@ npm run server
 npm run dev
 ```
 
-Open the Vite URL and use the API at `http://localhost:4173`.
+`npm run dev` opens the administrator login at `http://localhost:5173/admin`. Vite proxies API requests to `http://localhost:4173`; keep both terminals running.
 For one-process production output, run `npm run start`.
 
-Persistent demo data is stored in `data/printflow.json`.
+PrintFlow connects to the local MongoDB server at `mongodb://127.0.0.1:27017/printflow` by default. On first startup, existing MongoDB `app_state` data (or legacy JSON files in `data/`) is migrated into separate `users`, `customers`, `inventory`, `rates`, `settings`, `orders`, `sales`, and `activity_logs` collections. The old `app_state` document is retained as a migration snapshot; subsequent changes use the separate collections. Print files remain in `data/uploads/`.
 
-## UI demo sign-in
+In MongoDB Compass, connect to `mongodb://127.0.0.1:27017` and open the `printflow` database to browse those collections. To use another MongoDB deployment, set `MONGODB_URI` before starting the server.
 
-- Admin: `admin@printflow.demo` / `admin123`
-- Customer: `mia.santos@email.com` / `print123`
+## Optional MySQL schema
 
-Customers can also create an account from the sign-in page. Sign-in uses server-side demo sessions. This project is a demo and should be replaced with hardened authentication before production use.
+`printflow-schema.sql` creates a MySQL 8.0 schema based on the current website fields. It is a relational schema reference only: the running website remains connected to MongoDB, and the script creates tables without inserting or exporting records. SQL names use `snake_case`; customer order labels, sales order links, and nested activity fields are mapped to relational columns. Uploaded file contents remain in `data/uploads/`, with file metadata stored on orders.
+
+## User access
+
+Customers can create an account from the sign-in page. Administrator and staff accounts are managed by an authorized administrator. Sign-in uses server-side sessions. Existing MongoDB user records are preserved when the application starts.
 
 ## Customer print requests
 
-Customers can attach one PDF, common image (JPG, PNG, GIF, WebP, or TIFF), or Office document (DOC/DOCX, PPT/PPTX, or XLS/XLSX) up to 25 MB per print request. Uploads are stored in `data/uploads/`, are not publicly served, and can be downloaded by authorized shop staff from the Orders page. Customer account password hashes are stored separately in `data/accounts.json`.
+Customers can attach one PDF, common image (JPG, PNG, GIF, WebP, or TIFF), or Office document (DOC/DOCX, PPT/PPTX, or XLS/XLSX) up to 25 MB per print request. Uploads are stored in `data/uploads/`, are not publicly served, and can be downloaded by authorized shop staff from the Orders page. Account records, including password hashes, are stored in MongoDB's `users` collection.
 
 Customers choose a print service and page quantity; the estimated order total updates automatically as the service rate multiplied by quantity and is saved with the request. An administrator may adjust the final total and records payment once received. Cash or GCash records the requested method only; payments are not processed online. Orders need a positive total before completion, and customers can download a PDF receipt after the order is marked complete.
 
@@ -33,7 +36,9 @@ Administrators can manage customer and employee accounts, manually mark accounts
 
 ## Record management
 
-Administrators can create, view, edit, and delete orders, inventory products, and customer records from their workspace pages. Account records can be created, viewed, and edited; disabling an account is used instead of hard deletion to preserve access and audit safety. Sales transactions are generated from completed orders and remain read-only.
+Administrators can manage order operations and inventory, but cannot change an order's customer identity or ownership after creation. Customer records and user accounts are read-only in the admin workspace; customers and users update their own account information. Backup imports preserve the existing customer records.
+
+The initial demo dataset contains ten customer records. When an existing PrintFlow MongoDB database starts, missing demo customer records are added without replacing matching or existing customer records.
 
 The Products page shows stock and optional purchase cost per stock unit. Existing products without a recorded cost display “Not set”; this value is informational and does not change customer service rates.
 
@@ -42,4 +47,4 @@ The Products page shows stock and optional purchase cost per stock unit. Existin
 - `index.html` — Vite application entry
 - `src/main.jsx` — responsive React application and customer portal
 - `styles.css` — application UI styles
-- `server.mjs` — demo API, session authentication, persistence, and inventory transactions
+- `server.mjs` — API, session authentication, persistence, and inventory transactions

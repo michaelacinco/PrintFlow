@@ -6,15 +6,14 @@ import '../styles.css';
 const NAV = [
   ['dashboard', 'Dashboard'],
   ['orders', 'Orders'],
+  ['schedule', 'Pickup schedule'],
   ['inventory', 'Products'],
   ['customers', 'Customers'],
-  ['sales', 'Sales & Reports'],
-  ['team', 'People & access'],
   ['activity', 'Activity log'],
   ['profile', 'Profile & security'],
   ['settings', 'Settings'],
 ];
-const NAV_ICONS = { dashboard: '▦', orders: '≡', inventory: '▤', customers: '♙', sales: '↗', team: '♧', activity: '◷', profile: '⚿', settings: '⚙' };
+const NAV_ICONS = { dashboard: '▦', orders: '≡', schedule: '□', inventory: '▤', customers: '♙', activity: '◷', profile: '⚿', settings: '⚙' };
 
 async function api(path, options = {}) {
   const headers = { ...options.headers };
@@ -38,6 +37,13 @@ async function api(path, options = {}) {
 
 function money(value) {
   return `₱${Number(value || 0).toLocaleString('en-PH', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+}
+
+function pickupLabel(order) {
+  if (!order?.due) return 'Not scheduled';
+  const date = new Date(`${order.due}T12:00:00`);
+  const dateText = date.toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' });
+  return `${dateText}${order.pickupTime ? ` · ${order.pickupTime}` : ''}`;
 }
 
 function inventoryStatus(item) {
@@ -81,6 +87,26 @@ function Logo({ customer = false }) {
   );
 }
 
+function RouteAccessDenied({ title, message, destination, buttonText, onSignOut }) {
+  return (
+    <main className="login-page">
+      <section className="login-card">
+        <Logo />
+        <div className="login-heading">
+          <span className="eyebrow">ACCESS RESTRICTED</span>
+          <h1>{title}</h1>
+          <p>{message}</p>
+        </div>
+        <button className="btn primary login-submit" type="button" onClick={() => {
+          window.history.replaceState({}, '', destination);
+          window.location.reload();
+        }}>{buttonText}</button>
+        <button className="btn login-submit" type="button" onClick={onSignOut}>Sign out and use another account</button>
+      </section>
+    </main>
+  );
+}
+
 function App() {
   const [session, setSession] = useState(null);
   const [checking, setChecking] = useState(true);
@@ -110,6 +136,13 @@ function App() {
 
   useEffect(() => { checkSession(); }, []);
 
+  useEffect(() => {
+    if (checking || !session) return;
+    const path = window.location.pathname;
+    const knownRoute = path === '/admin' || path.startsWith('/admin/') || path === '/user' || path.startsWith('/user/');
+    if (path === '/' || !knownRoute) window.history.replaceState({}, '', session.role === 'customer' ? '/user' : '/admin');
+  }, [checking, session]);
+
   async function logout() {
     await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
     setSession(null);
@@ -131,8 +164,22 @@ function App() {
       </main>
     );
   }
-  if (!session) return <Login onLogin={setSession} />;
+  if (!session) {
+    return <Login onLogin={(account) => {
+      setSession(account);
+      window.history.replaceState({}, '', account.role === 'customer' ? '/user' : '/admin');
+    }} />;
+  }
   const themeToggle = () => setDarkMode((current) => !current);
+  const path = window.location.pathname.toLowerCase();
+  const wantsAdmin = path === '/admin' || path.startsWith('/admin/');
+  const wantsUser = path === '/user' || path.startsWith('/user/');
+  if (wantsAdmin && session.role !== 'admin') {
+    return <RouteAccessDenied title="Administrator access required" message="You’re signed in with a non-admin account. Sign out, then sign in with an administrator account." destination="/user" buttonText="Open customer portal" onSignOut={logout} />;
+  }
+  if (wantsUser && session.role !== 'customer') {
+    return <RouteAccessDenied title="Business account" message="This area is for customer accounts." destination="/admin" buttonText="Open workspace" onSignOut={logout} />;
+  }
   if (session.role === 'customer') return <CustomerPortal session={session} onLogout={logout} onSessionChange={setSession} darkMode={darkMode} onToggleDarkMode={themeToggle} />;
   if (session.role === 'staff') return <StaffPortal session={session} onLogout={logout} onSessionChange={setSession} darkMode={darkMode} onToggleDarkMode={themeToggle} />;
   return <AdminPortal session={session} onLogout={logout} onSessionChange={setSession} darkMode={darkMode} onToggleDarkMode={themeToggle} />;
@@ -147,6 +194,10 @@ function Login({ onLogin }) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const path = window.location.pathname.toLowerCase();
+  const adminPortal = path === '/admin' || path.startsWith('/admin/');
+  const customerPortal = path === '/user' || path.startsWith('/user/');
+  const portal = adminPortal ? 'admin' : customerPortal ? 'customer' : '';
 
   async function submit(event) {
     event.preventDefault();
@@ -154,7 +205,7 @@ function Login({ onLogin }) {
     setError('');
     try {
       const endpoint = registering ? '/api/auth/register' : '/api/auth/login';
-      const body = registering ? { name, username: username || undefined, phone, email, password } : { email, password };
+      const body = registering ? { name, username: username || undefined, phone, email, password } : { email, password, portal };
       onLogin(await api(endpoint, { method: 'POST', body: JSON.stringify(body) }));
     } catch (exception) {
       setError(exception.message);
@@ -163,19 +214,14 @@ function Login({ onLogin }) {
     }
   }
 
-  function fillDemo(demoEmail, demoPassword) {
-    setEmail(demoEmail);
-    setPassword(demoPassword);
-  }
-
   return (
     <main className="login-page">
       <section className="login-card" aria-labelledby="login-title">
         <Logo />
         <div className="login-heading">
-          <span className="eyebrow">WELCOME BACK</span>
-          <h1 id="login-title">Sign in to PrintFlow</h1>
-          <p>Manage print jobs or check your order progress.</p>
+          <span className="eyebrow">{adminPortal ? 'ADMINISTRATOR ACCESS' : customerPortal ? 'CUSTOMER ACCESS' : 'WELCOME BACK'}</span>
+          <h1 id="login-title">{adminPortal ? 'Sign in to Admin Portal' : customerPortal ? 'Sign in to Customer Portal' : 'Sign in to PrintFlow'}</h1>
+          <p>{adminPortal ? 'Authorized administrator accounts only.' : customerPortal ? 'Sign in to manage your print requests.' : 'Manage print jobs or check your order progress.'}</p>
         </div>
         <form className="login-form" onSubmit={submit}>
           {registering && <><label htmlFor="register-name">Your name</label><input id="register-name" type="text" autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} maxLength="80" required /></>}
@@ -188,13 +234,7 @@ function Login({ onLogin }) {
           {error && <p className="login-error" role="alert">{error}</p>}
           <button className="btn primary login-submit" type="submit" disabled={busy}>{busy ? (registering ? 'Creating account…' : 'Signing in…') : (registering ? 'Create customer account' : 'Sign in')}</button>
         </form>
-        <p className="login-footnote">{registering ? 'Already have an account?' : 'New customer?'} <button className="text-link" type="button" onClick={() => { setError(''); setRegistering(!registering); }}>{registering ? 'Sign in' : 'Create an account'}</button></p>
-        {!registering && <div className="demo-accounts">
-          <strong>Demo accounts</strong>
-          <button type="button" onClick={() => fillDemo('admin@printflow.demo', 'admin123')}><span>Administrator</span><code>admin@printflow.demo</code></button>
-          <button type="button" onClick={() => fillDemo('mia.santos@email.com', 'print123')}><span>Customer</span><code>mia.santos@email.com</code></button>
-        </div>}
-        <p className="login-footnote">Demo authentication is session-based and not intended for production use.</p>
+        {!adminPortal && <p className="login-footnote">{registering ? 'Already have an account?' : 'New customer?'} <button className="text-link" type="button" onClick={() => { setError(''); setRegistering(!registering); }}>{registering ? 'Sign in' : 'Create an account'}</button></p>}
       </section>
     </main>
   );
@@ -232,10 +272,6 @@ function Modal({ title, subtitle, children, onClose }) {
   );
 }
 
-function VerifiedBadge() {
-  return <span className="verified-badge" title="Verified by an administrator" aria-label="Verified">✓ Verified</span>;
-}
-
 function AccountMenu({ session, onEditProfile, onSecurity, onLogout }) {
   const initials = session.name.split(/\s+/).map((part) => part[0]).slice(0, 2).join('').toUpperCase();
   const role = session.role === 'admin' ? 'Administrator' : session.role === 'staff' ? 'Employee' : 'Customer';
@@ -247,7 +283,7 @@ function AccountMenu({ session, onEditProfile, onSecurity, onLogout }) {
     <details className="account-menu">
       <summary className="account-summary">
         <span className="avatar">{initials}</span>
-        <span className="account-summary-copy"><strong>{session.name}</strong><small>{role}{session.verified && <> · <span className="verified-inline">✓ Verified</span></>}</small></span>
+        <span className="account-summary-copy"><strong>{session.name}</strong><small>{role}</small></span>
         <span aria-hidden="true">⌄</span>
       </summary>
       <div className="account-menu-panel">
@@ -330,7 +366,7 @@ function ProfileSettings({ session, onSessionChange, notify }) {
             <div className="field"><label htmlFor="profile-username">Username</label><input id="profile-username" value={values.username || ''} minLength="3" maxLength="30" pattern="[A-Za-z0-9._-]{3,30}" onChange={(event) => setValues({ ...values, username: event.target.value })} required /></div>
             <div className="field"><label htmlFor="profile-email">Email address</label><input id="profile-email" type="email" value={values.email || ''} onChange={(event) => setValues({ ...values, email: event.target.value })} required /></div>
             <div className="field"><label htmlFor="profile-phone">Contact number</label><input id="profile-phone" type="tel" value={values.phone || ''} pattern="[+0-9 ()().-]{7,20}" onChange={(event) => setValues({ ...values, phone: event.target.value })} /></div>
-            <div className="field"><label>Account status</label><div className="profile-status">{session.verified ? <VerifiedBadge /> : <Badge value="Not verified" />}</div></div>
+            <div className="field"><label>Account status</label><div className="profile-status">{session.active ? 'Active' : 'Inactive'}</div></div>
           </div>
           <p className="request-disclaimer">Email verification is disabled. Your email change is saved immediately.</p>
           {error && <p className="login-error" role="alert">{error}</p>}
@@ -430,8 +466,6 @@ function AdminPortal({ session, onLogout, onSessionChange, darkMode, onToggleDar
           <button className="mobile-menu" type="button" aria-label="Open navigation" onClick={() => setMobileOpen(true)}>☰</button>
           <div className="crumb">Workspace&nbsp; / &nbsp;<b>{NAV.find((item) => item[0] === page)?.[1]}</b></div>
           <div className="top-actions">
-            <button className="icon-button" type="button" title="Search" aria-label="Search" onClick={() => notify('Use the search field in a workspace page.')}>⌕</button>
-            <button className="icon-button" type="button" title="Notifications" aria-label="Notifications" onClick={() => notify('You’re all caught up!')}>♢</button>
             <ThemeToggle darkMode={darkMode} onToggle={onToggleDarkMode} />
             <AccountMenu session={session} onEditProfile={() => setPage('profile')} onSecurity={() => setPage('profile')} onLogout={onLogout} />
           </div>
@@ -439,13 +473,12 @@ function AdminPortal({ session, onLogout, onSessionChange, darkMode, onToggleDar
         <div className="content">
           {page === 'dashboard' && <Dashboard data={data} setPage={setPage} openModal={setModal} session={session} />}
           {page === 'orders' && <Orders data={data} mutate={mutate} notify={notify} openModal={setModal} />}
+          {page === 'schedule' && <PickupSchedule data={data} setPage={setPage} />}
           {page === 'inventory' && <Inventory data={data} mutate={mutate} openModal={setModal} notify={notify} />}
-          {page === 'customers' && <Customers data={data} mutate={mutate} openModal={setModal} />}
-          {page === 'sales' && <Sales data={data} openModal={setModal} />}
-          {page === 'team' && <People notify={notify} />}
-          {page === 'activity' && <ActivityLog />}
+          {page === 'customers' && <Customers data={data} mutate={mutate} notify={notify} />}
+          {page === 'activity' && <ActivityLog mutate={mutate} notify={notify} />}
           {page === 'profile' && <ProfileSettings session={session} onSessionChange={onSessionChange} notify={notify} />}
-          {page === 'settings' && <Settings data={data} mutate={mutate} openModal={setModal} notify={notify} />}
+          {page === 'settings' && <Settings data={data} mutate={mutate} notify={notify} />}
         </div>
       </main>
       {modal && <RecordModal kind={modal.kind} record={modal.record} data={data} mutate={mutate} notify={notify} onClose={() => setModal(null)} />}
@@ -454,14 +487,15 @@ function AdminPortal({ session, onLogout, onSessionChange, darkMode, onToggleDar
   );
 }
 
-function People({ notify }) {
-  const [accounts, setAccounts] = useState([]);
+function ActivityLog({ mutate, notify }) {
+  const [entries, setEntries] = useState([]);
   const [error, setError] = useState('');
-  const [modal, setModal] = useState(null);
+  const [selectedEntry, setSelectedEntry] = useState(null);
+  const [deletingId, setDeletingId] = useState('');
 
   async function refresh() {
     try {
-      setAccounts(await api('/api/users'));
+      setEntries(await api('/api/audit'));
       setError('');
     } catch (exception) {
       setError(exception.message);
@@ -469,122 +503,52 @@ function People({ notify }) {
   }
   useEffect(() => { refresh(); }, []);
 
-  async function updateAccount(account, changes, action) {
-    if (!window.confirm(action)) return;
-    try {
-      await api(`/api/users/${encodeURIComponent(account.id)}`, { method: 'PUT', body: JSON.stringify({ ...account, ...changes }) });
-      notify('Account updated.');
-      await refresh();
-    } catch (exception) {
-      notify(exception.message);
-    }
-  }
-
-  return (
-    <>
-      <ModuleHeader title="People & access" description="Manage customer and employee accounts, status, and administrator verification." action="Add account" onAction={() => setModal({ mode: 'create' })} />
-      {error && <p className="login-error" role="alert">{error}</p>}
-      <section className="card module-card">
-        <Table headers={['Name', 'Email / username', 'Contact', 'Role', 'Verification', 'Status', 'Actions']}>
-          {accounts.map((account) => (
-            <tr key={account.id}>
-              <td><strong>{account.name}</strong></td>
-              <td>{account.email}<br /><span>@{account.username}</span></td>
-              <td>{account.phone || '—'}</td>
-              <td><Badge value={account.role} /></td>
-              <td>{account.verified ? <VerifiedBadge /> : 'Not verified'}</td>
-              <td><Badge value={account.active ? 'Active' : 'Inactive'} /></td>
-              <td><div className="row-action">
-                <button className="mini-btn" type="button" title="View account" aria-label={`View ${account.name}`} onClick={() => setModal({ mode: 'view', account })}>◉</button>
-                <button className="mini-btn" type="button" title="Edit account" aria-label={`Edit ${account.name}`} onClick={() => setModal({ mode: 'edit', account })}>✎</button>
-                <button className="mini-btn" type="button" title={account.verified ? 'Remove verification' : 'Verify account'} aria-label={`${account.verified ? 'Remove verification for' : 'Verify'} ${account.name}`} onClick={() => updateAccount(account, { verified: !account.verified }, `Confirm ${account.verified ? 'removing verification from' : 'verifying'} ${account.name}?`)}>✓</button>
-                <button className="mini-btn" type="button" title={account.active ? 'Deactivate account' : 'Reactivate account'} aria-label={`${account.active ? 'Deactivate' : 'Reactivate'} ${account.name}`} onClick={() => updateAccount(account, { active: !account.active }, `Confirm ${account.active ? 'deactivating' : 'reactivating'} ${account.name}?`)}>{account.active ? '⊘' : '↻'}</button>
-              </div></td>
-            </tr>
-          ))}
-        </Table>
-        {!accounts.length && !error && <p className="empty">Loading accounts…</p>}
-      </section>
-      {modal && <PeopleModal mode={modal.mode} account={modal.account} onClose={() => setModal(null)} onSaved={refresh} notify={notify} />}
-    </>
-  );
-}
-
-function PeopleModal({ mode, account, onClose, onSaved, notify }) {
-  const [values, setValues] = useState(() => account
-    ? { ...account, password: '' }
-    : { name: '', email: '', username: '', phone: '', role: 'staff', password: '', verified: false, active: true });
-  const [error, setError] = useState('');
-
-  async function submit(event) {
-    event.preventDefault();
-    if (!window.confirm(mode === 'create' ? 'Create this account?' : 'Save these account changes?')) return;
+  async function remove(entry) {
+    if (!window.confirm('Delete this activity record permanently?')) return;
+    setDeletingId(entry.id);
     setError('');
     try {
-      const path = mode === 'create' ? '/api/users' : `/api/users/${encodeURIComponent(account.id)}`;
-      const body = { ...values };
-      if (mode === 'edit') delete body.password;
-      await api(path, { method: mode === 'create' ? 'POST' : 'PUT', body: JSON.stringify(body) });
-      notify(mode === 'create' ? 'Account created.' : 'Account updated.');
-      await onSaved();
-      onClose();
+      await mutate(`/api/audit/${encodeURIComponent(entry.id)}`, { method: 'DELETE' });
+      await refresh();
+      setSelectedEntry(null);
+      notify('Activity record deleted.');
     } catch (exception) {
       setError(exception.message);
+    } finally {
+      setDeletingId('');
     }
   }
 
-  const title = mode === 'view' ? 'Account details' : mode === 'create' ? 'Add customer or employee' : 'Edit account';
-  return (
-    <Modal title={title} onClose={onClose}>
-      {mode === 'view' ? (
-        <div className="account-details">
-          <p><strong>Name</strong><span>{account.name}</span></p>
-          <p><strong>Email</strong><span>{account.email}</span></p>
-          <p><strong>Username</strong><span>@{account.username}</span></p>
-          <p><strong>Contact</strong><span>{account.phone || 'Not provided'}</span></p>
-          <p><strong>Role</strong><span>{account.role}</span></p>
-          <p><strong>Status</strong><span>{account.active ? 'Active' : 'Inactive'}</span></p>
-          <p><strong>Verified</strong><span>{account.verified ? 'Verified by administrator' : 'Not verified'}</span></p>
-          <p><strong>Joined</strong><span>{account.createdAt ? new Date(account.createdAt).toLocaleDateString() : '—'}</span></p>
-          <div className="form-actions"><button className="btn" type="button" onClick={onClose}>Close</button></div>
-        </div>
-      ) : (
-        <form onSubmit={submit}>
-          <div className="form-grid">
-            <div className="field"><label htmlFor="person-name">Full name</label><input id="person-name" value={values.name} maxLength="80" onChange={(event) => setValues({ ...values, name: event.target.value })} required /></div>
-            <div className="field"><label htmlFor="person-username">Username</label><input id="person-username" value={values.username} minLength="3" maxLength="30" pattern="[A-Za-z0-9._-]{3,30}" onChange={(event) => setValues({ ...values, username: event.target.value })} required /></div>
-            <div className="field"><label htmlFor="person-email">Email address</label><input id="person-email" type="email" value={values.email} onChange={(event) => setValues({ ...values, email: event.target.value })} required /></div>
-            <div className="field"><label htmlFor="person-phone">Contact number</label><input id="person-phone" type="tel" value={values.phone || ''} pattern="[+0-9 ()().-]{7,20}" onChange={(event) => setValues({ ...values, phone: event.target.value })} /></div>
-            <div className="field"><label htmlFor="person-role">Role</label><select id="person-role" value={values.role} onChange={(event) => setValues({ ...values, role: event.target.value })}><option value="customer">Customer</option><option value="staff">Employee</option>{mode === 'edit' && <option value="admin">Administrator</option>}</select></div>
-            {mode === 'create' && <div className="field"><label htmlFor="person-password">Temporary password</label><input id="person-password" type="password" minLength="8" value={values.password} onChange={(event) => setValues({ ...values, password: event.target.value })} required /></div>}
-            {mode === 'edit' && <><div className="field"><label htmlFor="person-active">Account status</label><select id="person-active" value={String(values.active)} onChange={(event) => setValues({ ...values, active: event.target.value === 'true' })}><option value="true">Active</option><option value="false">Inactive</option></select></div><div className="field"><label htmlFor="person-verified">Verification</label><select id="person-verified" value={String(values.verified)} onChange={(event) => setValues({ ...values, verified: event.target.value === 'true' })}><option value="false">Not verified</option><option value="true">Verified by admin</option></select></div></>}
-          </div>
-          {mode === 'create' && <p className="request-disclaimer">Customers and employees sign in with their email or username and this temporary password.</p>}
-          {error && <p className="login-error" role="alert">{error}</p>}
-          <div className="form-actions"><button className="btn" type="button" onClick={onClose}>Cancel</button><button className="btn primary" type="submit">{mode === 'create' ? 'Create account' : 'Save changes'}</button></div>
-        </form>
-      )}
-    </Modal>
-  );
-}
-
-function ActivityLog() {
-  const [entries, setEntries] = useState([]);
-  const [error, setError] = useState('');
-  useEffect(() => {
-    api('/api/audit').then(setEntries).catch((exception) => setError(exception.message));
-  }, []);
   return (
     <>
       <ModuleHeader title="Activity log" description="Recent profile, account, and payment changes." />
       {error && <p className="login-error" role="alert">{error}</p>}
       <section className="card module-card">
-        <Table headers={['Time', 'Changed by', 'Target account', 'Action', 'Fields']}>
-          {entries.map((entry, index) => <tr key={`${entry.at}-${index}`}><td>{new Date(entry.at).toLocaleString()}</td><td>{entry.actor.email} <Badge value={entry.actor.role} /></td><td>{entry.target.email}</td><td>{entry.action}</td><td>{entry.changes.join(', ')}</td></tr>)}
+        <Table headers={['Time', 'Changed by', 'Target account', 'Action', 'Fields', 'Actions']}>
+          {entries.map((entry) => <tr key={entry.id}><td>{new Date(entry.at).toLocaleString()}</td><td>{entry.actor.email} <Badge value={entry.actor.role} /></td><td>{entry.target.email}</td><td>{entry.action}</td><td>{entry.changes.join(', ')}</td><td><div className="activity-actions"><button className="activity-action-btn" type="button" aria-label={`View activity by ${entry.actor.email}`} onClick={() => setSelectedEntry(entry)}>View</button><button className="activity-action-btn delete" type="button" aria-label={`Delete activity by ${entry.actor.email}`} disabled={deletingId === entry.id} onClick={() => remove(entry)}>Delete</button></div></td></tr>)}
         </Table>
         {!entries.length && !error && <p className="empty">No account changes recorded yet.</p>}
       </section>
+      {selectedEntry && <ActivityDetailsModal entry={selectedEntry} onClose={() => setSelectedEntry(null)} />}
     </>
+  );
+}
+
+function ActivityDetailsModal({ entry, onClose }) {
+  const details = [
+    ['Time', new Date(entry.at).toLocaleString()],
+    ['Changed by', `${entry.actor.email} (${entry.actor.role})`],
+    ['Target account', entry.target.email],
+    ['Action', entry.action],
+    ['Fields', entry.changes.join(', ') || '—'],
+  ];
+  return (
+    <Modal title="Activity details" onClose={onClose}>
+      <dl className="record-details">
+        {details.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+      </dl>
+      <div className="form-actions"><button className="btn" type="button" onClick={onClose}>Close</button></div>
+    </Modal>
   );
 }
 
@@ -619,7 +583,7 @@ function StaffPortal({ session, onLogout, onSessionChange, darkMode, onToggleDar
         {!workspace ? <p className="empty">Loading employee workspace…</p> : (
           <section className="card module-card">
             <Table headers={['Order', 'Customer', 'Print item', 'File', 'Due date', 'Status', 'Actions']}>
-              {workspace.orders.map((order) => <tr key={order.id}><td className="order-id">{order.id}</td><td>{order.customer}</td><td>{order.item}</td><td>{order.fileName ? <a className="text-link" href={`/api/orders/${encodeURIComponent(order.id)}/file`}>{order.fileName}</a> : '—'}</td><td>{order.due}</td><td><Badge value={order.status} /></td><td><button className="mini-btn" type="button" aria-label={`Advance ${order.id}`} disabled={order.status === 'Completed'} onClick={() => advance(order)}>✓</button></td></tr>)}
+              {workspace.orders.map((order) => <tr key={order.id}><td className="order-id">{order.id}</td><td>{order.customer}</td><td>{order.item}</td><td>{order.fileName ? <a className="text-link" href={`/api/orders/${encodeURIComponent(order.id)}/file`}>{order.fileName}</a> : '—'}</td><td>{pickupLabel(order)}</td><td><Badge value={order.status} /></td><td><button className="mini-btn" type="button" aria-label={`Advance ${order.id}`} disabled={order.status === 'Completed'} onClick={() => advance(order)}>✓</button></td></tr>)}
             </Table>
           </section>
         )}
@@ -640,12 +604,10 @@ function ModuleHeader({ title, description, action, onAction }) {
 
 function Dashboard({ data, setPage, openModal, session }) {
   const low = data.inventory.filter((item) => inventoryStatus(item) !== 'In Stock');
-  const today = new Date().toISOString().slice(0, 10);
-  const salesToday = data.sales.filter((sale) => sale.type === 'Sale' && sale.date === today).reduce((sum, sale) => sum + Number(sale.amount), 0);
   return (
     <>
       <div className="welcome">
-        <div><h1>Good morning, {session.name.split(' ')[0]} <span style={{ fontSize: '1.25rem' }}>☀️</span></h1><p>Here’s what’s happening with your print shop today.</p></div>
+        <div><h1>Good morning, {session.name.split(' ')[0]}</h1><p>Here’s what’s happening with your print shop today.</p></div>
         <div className="actions">
           <button className="btn" type="button" onClick={() => setPage('customers')}>♙ Customers</button>
           <button className="btn primary" type="button" onClick={() => openModal({ kind: 'order' })}>＋ Add New Order</button>
@@ -653,24 +615,12 @@ function Dashboard({ data, setPage, openModal, session }) {
         </div>
       </div>
       {low.length > 0 && <div className="notice">⚠ {low.length} inventory item{low.length === 1 ? ' needs' : 's need'} attention: {low.map((item) => item.name).join(', ')}</div>}
-      <div className="stats">
-        {[
-          ['Total Orders', data.orders.length, 'All recorded orders', 'blue'],
-          ['In Progress', data.orders.filter((order) => order.status !== 'Completed').length, 'Orders awaiting completion', 'yellow'],
-          ['Completed', data.orders.filter((order) => order.status === 'Completed').length, 'Successfully fulfilled', 'green'],
-          ['Sales Today', money(salesToday), 'Today’s recorded sales', 'purple'],
-        ].map(([label, value, note, color]) => (
-          <article className="stat-card" key={label}>
-            <div className="stat-head"><span>{label}</span><span className={`stat-icon ${color}`}>●</span></div>
-            <div className="stat-number">{value}</div><div className="stat-foot">{note}</div>
-          </article>
-        ))}
-      </div>
+      <SalesDashboard data={data} openModal={openModal} />
       <div className="grid-main">
         <div className="stack">
           <Card title="Active Print Queue" subtitle="Keep track of orders on the production floor" link="View all orders" onLink={() => setPage('orders')}>
-            <Table headers={['Order number', 'Customer', 'Item', 'Due date', 'Status']}>
-              {data.orders.slice(0, 5).map((order) => <tr key={order.id}><td className="order-id">{order.id}</td><td><strong>{order.customer}</strong></td><td>{order.item}</td><td>{order.due}</td><td><Badge value={order.status} /></td></tr>)}
+            <Table headers={['Order number', 'Customer', 'Item', 'Pickup', 'Status']}>
+              {data.orders.slice(0, 5).map((order) => <tr key={order.id}><td className="order-id">{order.id}</td><td><strong>{order.customer}</strong></td><td>{order.item}</td><td>{pickupLabel(order)}</td><td><Badge value={order.status} /></td></tr>)}
             </Table>
           </Card>
           <Card title="Consumables Inventory" subtitle="Monitor materials and stock levels" link="View inventory" onLink={() => setPage('inventory')}>
@@ -685,9 +635,6 @@ function Dashboard({ data, setPage, openModal, session }) {
         <div className="stack right-column">
           <Card title="Pricing Matrix" subtitle="Standard service rates" link="Edit rates" onLink={() => openModal({ kind: 'rates' })}>
             <div className="pricing-list">{data.rates.map((rate) => <div className="price-row" key={rate.name}><span>{rate.name}</span><strong>{money(rate.price)} <span style={{ color: '#9aa1b1' }}>/ page</span></strong></div>)}</div>
-          </Card>
-          <Card title="Recent Sales & Waste" subtitle="Latest transactions">
-            <div className="activity-list">{data.sales.slice(0, 5).map((sale) => <div className="activity-item" key={sale.id}><div className={`activity-icon ${sale.type === 'Sale' ? 'sale' : 'waste'}`}>●</div><div className="activity-copy"><strong>{sale.name}</strong><span>{sale.date} · {sale.order}</span></div><div className={`activity-value ${sale.type === 'Waste' ? 'negative' : ''}`}>{sale.type === 'Waste' ? `− ${sale.amount} units` : money(sale.amount)}</div></div>)}</div>
           </Card>
         </div>
       </div>
@@ -747,11 +694,109 @@ function Orders({ data, mutate, notify, openModal }) {
         <SearchToolbar value={search} onChange={setSearch} count={rows.length} label="orders">
           <select className="filter-select" aria-label="Filter by status" value={status} onChange={(event) => setStatus(event.target.value)}><option value="">All statuses</option><option>Pending</option><option>Printing</option><option>Completed</option></select>
         </SearchToolbar>
-        <Table headers={['Order number', 'Customer', 'Item', 'Print file', 'Payment', 'Due date', 'Status', 'Actions']}>
-          {rows.map((order) => <tr key={order.id}><td className="order-id">{order.id}</td><td><strong>{order.customer}</strong></td><td>{order.item}</td><td>{order.fileName && order.fileId ? <a className="text-link" href={`/api/orders/${encodeURIComponent(order.id)}/file`}>{order.fileName}</a> : order.fileName || '—'}</td><td>{order.paymentMethod || 'Cash'}<br /><Badge value={order.paymentStatus || 'Unpaid'} /></td><td>{order.due}</td><td><Badge value={order.status} /></td><td><div className="row-action"><button className="mini-btn" type="button" title="View order" aria-label={`View ${order.id}`} onClick={() => setViewOrder(order)}>◉</button><button className="mini-btn" type="button" title="Advance order" aria-label={`Advance ${order.id}`} disabled={order.status === 'Completed'} onClick={() => advance(order)}>✓</button><button className="mini-btn" type="button" title="Record payment" aria-label={`Record payment for ${order.id}`} disabled={order.paymentStatus === 'Paid'} onClick={() => markPaid(order)}>₱</button><button className="mini-btn" type="button" title="Edit order" aria-label={`Edit ${order.id}`} onClick={() => openModal({ kind: 'order', record: order })}>✎</button><button className="mini-btn" type="button" title="Delete order" aria-label={`Delete ${order.id}`} onClick={() => remove(order)}>⌫</button></div></td></tr>)}
+        <Table headers={['Order number', 'Customer', 'Item', 'Print file', 'Payment', 'Pickup', 'Status', 'Actions']}>
+          {rows.map((order) => (
+            <tr key={order.id}>
+              <td className="order-id">{order.id}</td>
+              <td><strong>{order.customer}</strong></td>
+              <td>{order.item}</td>
+              <td>{order.fileName && order.fileId ? <a className="text-link" href={`/api/orders/${encodeURIComponent(order.id)}/file`}>{order.fileName}</a> : order.fileName || '—'}</td>
+              <td>{order.paymentMethod || 'Cash'}<br /><Badge value={order.paymentStatus || 'Unpaid'} /></td>
+              <td>{pickupLabel(order)}</td>
+              <td><Badge value={order.status} /></td>
+              <td>
+                <div className="row-action order-actions">
+                  <button className="order-action-btn view" type="button" aria-label={`View ${order.id}`} onClick={() => setViewOrder(order)}>View</button>
+                  <button className="order-action-btn advance" type="button" aria-label={order.status === 'Completed' ? `Printed ${order.id}` : `Print ${order.id}`} disabled={order.status === 'Completed'} onClick={() => advance(order)}>{order.status === 'Completed' ? 'Printed' : 'Print'}</button>
+                  <button className="order-action-btn payment" type="button" aria-label={order.paymentStatus === 'Paid' ? `Paid ${order.id}` : `Record payment for ${order.id}`} disabled={order.paymentStatus === 'Paid'} onClick={() => markPaid(order)}>{order.paymentStatus === 'Paid' ? 'Paid' : 'Pay'}</button>
+                  <button className="order-action-btn delete" type="button" aria-label={`Delete ${order.id}`} onClick={() => remove(order)}>Delete</button>
+                </div>
+              </td>
+            </tr>
+          ))}
         </Table>
       </section>
       {viewOrder && <RecordDetailsModal title={`Order ${viewOrder.id}`} record={viewOrder} onClose={() => setViewOrder(null)} />}
+    </>
+  );
+}
+
+function PickupSchedule({ data, setPage }) {
+  const now = new Date();
+  const [month, setMonth] = useState(new Date(now.getFullYear(), now.getMonth(), 1));
+  const [selectedDate, setSelectedDate] = useState(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`);
+
+  const year = month.getFullYear();
+  const monthIndex = month.getMonth();
+  const firstDay = new Date(year, monthIndex, 1).getDay();
+  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+  const days = [];
+  for (let index = 0; index < firstDay; index += 1) days.push(null);
+  for (let day = 1; day <= daysInMonth; day += 1) days.push(day);
+
+  function dateKeyForDay(day) {
+    return `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  }
+  function changeMonth(offset) {
+    setMonth(new Date(year, monthIndex + offset, 1));
+  }
+
+  const selectedOrders = data.orders
+    .filter((order) => order.due === selectedDate)
+    .sort((a, b) => String(a.pickupTime || '99:99').localeCompare(String(b.pickupTime || '99:99')));
+  const upcoming = data.orders
+    .filter((order) => order.due >= `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}` && order.status !== 'Completed')
+    .sort((a, b) => `${a.due}${a.pickupTime}`.localeCompare(`${b.due}${b.pickupTime}`));
+
+  return (
+    <>
+      <ModuleHeader title="Pickup schedule" description="Review scheduled order pickups by date and time." action="View orders" onAction={() => setPage('orders')} />
+      <div className="schedule-layout">
+        <section className="card schedule-calendar">
+          <div className="schedule-calendar-head">
+            <button className="mini-btn" type="button" aria-label="Previous month" onClick={() => changeMonth(-1)}>‹</button>
+            <h2>{month.toLocaleDateString('en-PH', { month: 'long', year: 'numeric' })}</h2>
+            <button className="mini-btn" type="button" aria-label="Next month" onClick={() => changeMonth(1)}>›</button>
+          </div>
+          <div className="schedule-weekdays">{['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((day) => <span key={day}>{day}</span>)}</div>
+          <div className="schedule-days">
+            {days.map((day, index) => {
+              if (!day) return <span className="schedule-day empty" key={`empty-${index}`} />;
+              const date = dateKeyForDay(day);
+              const scheduled = data.orders.filter((order) => order.due === date);
+              return (
+                <button className={`schedule-day ${selectedDate === date ? 'selected' : ''}`} type="button" key={date} onClick={() => setSelectedDate(date)}>
+                  <span className="schedule-day-number">{day}</span>
+                  {scheduled.length > 0 && <span className="schedule-count">{scheduled.length}</span>}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+        <aside className="stack schedule-side">
+          <Card title="Selected date" subtitle={new Date(`${selectedDate}T12:00:00`).toLocaleDateString('en-PH', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}>
+            {selectedOrders.length ? (
+              <div className="schedule-appointments">
+                {selectedOrders.map((order) => (
+                  <div className="schedule-appointment" key={order.id}>
+                    <div className="schedule-time">{order.pickupTime || '09:00'}</div>
+                    <div><strong>{order.customer}</strong><span>{order.id} · {order.item}</span></div>
+                    <Badge value={order.status} />
+                  </div>
+                ))}
+              </div>
+            ) : <p className="empty">No pickups scheduled for this date.</p>}
+          </Card>
+          <Card title="Upcoming pickups" subtitle={`${upcoming.length} scheduled order${upcoming.length === 1 ? '' : 's'}`}>
+            {upcoming.slice(0, 6).map((order) => (
+              <button className="schedule-upcoming" type="button" key={order.id} onClick={() => { setSelectedDate(order.due); setMonth(new Date(`${order.due}T12:00:00`)); }}>
+                <span>{order.pickupTime || '09:00'}</span><div><strong>{order.customer}</strong><small>{order.due} · {order.id}</small></div>
+              </button>
+            ))}
+            {!upcoming.length && <p className="empty">No upcoming pickups.</p>}
+          </Card>
+        </aside>
+      </div>
     </>
   );
 }
@@ -781,22 +826,56 @@ function Inventory({ data, mutate, openModal, notify }) {
   );
 }
 
-function Customers({ data, mutate, openModal }) {
+function Customers({ data, mutate, notify }) {
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
   const [viewCustomer, setViewCustomer] = useState(null);
+  const [error, setError] = useState('');
+  const [busyCustomerId, setBusyCustomerId] = useState('');
   const rows = data.customers.filter((customer) => (!status || customer.status === status) && JSON.stringify(customer).toLowerCase().includes(search.toLowerCase()));
-  async function remove(customer) {
-    if (!window.confirm('Delete this customer? This cannot be undone.')) return;
-    await mutate(`/api/customers/${encodeURIComponent(customer.id)}`, { method: 'DELETE' });
+
+  function hasOrders(customer) {
+    const email = customer.contact?.trim().toLowerCase();
+    const name = customer.name?.trim().toLowerCase();
+    return Number(customer.orders) > 0 || data.orders.some((order) => {
+      const orderEmail = order.customerEmail?.trim().toLowerCase();
+      if (orderEmail) return orderEmail === email;
+      return order.customer?.trim().toLowerCase() === name;
+    });
   }
+
+  async function remove(customer) {
+    if (customer.status !== 'Inactive' || hasOrders(customer)) {
+      setError('Only inactive customers with no orders can be deleted.');
+      return;
+    }
+    if (!window.confirm(`Delete ${customer.name} and their linked account? This cannot be undone.`)) return;
+    setBusyCustomerId(customer.id);
+    setError('');
+    try {
+      await mutate(`/api/customers/${encodeURIComponent(customer.id)}`, { method: 'DELETE' });
+      setViewCustomer(null);
+      notify('Customer and linked account deleted.');
+    } catch (exception) {
+      setError(exception.status === 404 && exception.message === 'Endpoint not found.'
+        ? 'The customer delete API is unavailable. Restart the backend with npm run server, then retry.'
+        : exception.message);
+    } finally {
+      setBusyCustomerId('');
+    }
+  }
+
   return (
     <>
-      <ModuleHeader title="Customers" description="Build relationships and keep customer details up to date." action="Add customer" onAction={() => openModal({ kind: 'customer' })} />
+      <ModuleHeader title="Customers" description="View customer records. Delete is available only for inactive customers with no orders." />
+      {error && <p className="login-error" role="alert">{error}</p>}
       <section className="card module-card">
         <SearchToolbar value={search} onChange={setSearch} count={rows.length} label="customers"><select className="filter-select" aria-label="Filter customers" value={status} onChange={(event) => setStatus(event.target.value)}><option value="">All customers</option><option>Active</option><option>Inactive</option></select></SearchToolbar>
         <Table headers={['Customer name', 'Contact information', 'Orders', 'Last activity', 'Status', 'Actions']}>
-          {rows.map((customer) => <tr key={customer.id}><td><strong>{customer.name}</strong></td><td>{customer.contact}<br /><span>{customer.phone}</span></td><td>{customer.orders}</td><td>{customer.last}</td><td><Badge value={customer.status} /></td><td><div className="row-action"><button className="mini-btn" type="button" title="View customer" aria-label={`View ${customer.name}`} onClick={() => setViewCustomer(customer)}>◉</button><button className="mini-btn" type="button" title="Edit customer" aria-label={`Edit ${customer.name}`} onClick={() => openModal({ kind: 'customer', record: customer })}>✎</button><button className="mini-btn" type="button" title="Delete customer" aria-label={`Delete ${customer.name}`} onClick={() => remove(customer)}>⌫</button></div></td></tr>)}
+          {rows.map((customer) => {
+            const canDelete = customer.status === 'Inactive' && !hasOrders(customer);
+            return <tr key={customer.id}><td><strong>{customer.name}</strong></td><td>{customer.contact}<br /><span>{customer.phone}</span></td><td>{customer.orders}</td><td>{customer.last}</td><td><Badge value={customer.status} /></td><td><div className="product-actions"><button className="product-action" type="button" aria-label={`View ${customer.name}`} onClick={() => setViewCustomer(customer)}>View</button><button className="product-action delete" type="button" aria-label={`Delete ${customer.name}`} title={canDelete ? undefined : 'Only inactive customers with no orders can be deleted.'} disabled={!canDelete || busyCustomerId === customer.id} onClick={() => remove(customer)}>Delete</button></div></td></tr>;
+          })}
         </Table>
       </section>
       {viewCustomer && <RecordDetailsModal title={viewCustomer.name} record={viewCustomer} onClose={() => setViewCustomer(null)} />}
@@ -804,66 +883,165 @@ function Customers({ data, mutate, openModal }) {
   );
 }
 
-function Sales({ data, openModal }) {
-  const [search, setSearch] = useState('');
+function SalesDashboard({ data, openModal }) {
+  const [period, setPeriod] = useState('week');
+  const [service, setService] = useState('');
   const [type, setType] = useState('');
-  const rows = data.sales.filter((sale) => (!type || sale.type === type) && JSON.stringify(sale).toLowerCase().includes(search.toLowerCase()));
+  const today = new Date();
+  const dateKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  const daysSinceMonday = (today.getDay() + 6) % 7;
+  const firstDate = period === 'week'
+    ? new Date(today.getFullYear(), today.getMonth(), today.getDate() - daysSinceMonday)
+    : period === 'month'
+      ? new Date(today.getFullYear(), today.getMonth(), 1)
+      : new Date(today.getFullYear(), today.getMonth() - 11, 1);
+  const startKey = dateKey(firstDate);
+  const endKey = dateKey(today);
+  const matchingSales = data.sales.filter((sale) => {
+    const saleDate = String(sale.date || '');
+    const matchesDate = saleDate >= startKey && saleDate <= endKey;
+    const matchesService = !service || String(sale.name || '').toLowerCase().includes(service.toLowerCase());
+    const matchesType = !type || sale.type === type;
+    return matchesDate && matchesService && matchesType;
+  });
+  const sales = matchingSales.filter((sale) => sale.type === 'Sale');
+  const waste = matchingSales.filter((sale) => sale.type === 'Waste');
+  const revenue = sales.reduce((sum, sale) => sum + Number(sale.amount || 0), 0);
+  const averageSale = sales.length ? revenue / sales.length : 0;
+  const bucketCount = period === 'week' ? daysSinceMonday + 1 : period === 'month' ? today.getDate() : 12;
+  const buckets = Array.from({ length: bucketCount }, (_, index) => {
+    const date = period === 'week'
+      ? new Date(firstDate.getFullYear(), firstDate.getMonth(), firstDate.getDate() + index)
+      : period === 'month'
+        ? new Date(today.getFullYear(), today.getMonth(), index + 1)
+        : new Date(firstDate.getFullYear(), firstDate.getMonth() + index, 1);
+    const key = dateKey(date);
+    const bucketSales = sales.filter((sale) => period === 'year' ? String(sale.date || '').slice(0, 7) === key.slice(0, 7) : sale.date === key);
+    return {
+      label: period === 'week'
+        ? date.toLocaleDateString('en', { weekday: 'short' })
+        : period === 'month'
+          ? String(date.getDate())
+          : date.toLocaleDateString('en', { month: 'short' }),
+      revenue: bucketSales.reduce((sum, sale) => sum + Number(sale.amount || 0), 0),
+      average: bucketSales.length ? bucketSales.reduce((sum, sale) => sum + Number(sale.amount || 0), 0) / bucketSales.length : 0,
+    };
+  });
+  const maxRevenue = Math.max(...buckets.map((bucket) => bucket.revenue), 1);
+  const maxAverage = Math.max(...buckets.map((bucket) => bucket.average), 1);
+  const points = buckets.map((bucket, index) => {
+    const x = buckets.length === 1 ? 500 : 40 + index * 920 / (buckets.length - 1);
+    const y = 205 - bucket.revenue / maxRevenue * 165;
+    return `${x},${y}`;
+  });
+  const linePoints = points.join(' ');
+  const areaPoints = `40,205 ${linePoints} 960,205`;
+  const recentSales = [...matchingSales].sort((first, second) => second.date.localeCompare(first.date)).slice(0, 5);
+  const rangeLabel = period === 'week' ? 'This week' : period === 'month' ? 'This month' : 'Last 12 months';
   return (
     <>
-      <ModuleHeader title="Sales & Reports" description="A clear picture of sales and materials used." action="Log waste" onAction={() => openModal({ kind: 'waste' })} />
-      <section className="card module-card">
-        <SearchToolbar value={search} onChange={setSearch} count={rows.length} label="transactions"><select className="filter-select" aria-label="Filter transactions" value={type} onChange={(event) => setType(event.target.value)}><option value="">All types</option><option>Sale</option><option>Waste</option></select></SearchToolbar>
-        <Table headers={['Type', 'Description', 'Related order', 'Date', 'Amount / quantity']}>
-          {rows.map((sale) => <tr key={sale.id}><td><Badge value={sale.type} /></td><td><strong>{sale.name}</strong></td><td>{sale.order || '—'}</td><td>{sale.date}</td><td>{sale.type === 'Waste' ? `− ${sale.amount} units` : `+ ${money(sale.amount)}`}</td></tr>)}
-        </Table>
-      </section>
+      <ModuleHeader title="Product Sales Dashboard" description="Monitor sales performance and material usage." action="Log waste" onAction={() => openModal({ kind: 'waste' })} />
+      <div className="sales-controls">
+        <label><span>Date range</span><select className="filter-select" aria-label="Sales date range" value={period} onChange={(event) => setPeriod(event.target.value)}><option value="week">This week</option><option value="month">This month</option><option value="year">Last 12 months</option></select></label>
+        <label><span>Service</span><select className="filter-select" aria-label="Filter by service" value={service} onChange={(event) => setService(event.target.value)}><option value="">All services</option>{data.rates.map((rate) => <option key={rate.name} value={rate.name}>{rate.name}</option>)}</select></label>
+        <label><span>Activity</span><select className="filter-select" aria-label="Filter by activity type" value={type} onChange={(event) => setType(event.target.value)}><option value="">All activity</option><option value="Sale">Sales</option><option value="Waste">Waste</option></select></label>
+      </div>
+      <div className="stats">
+        {[
+          ['Total Revenue', money(revenue), rangeLabel, 'blue'],
+          ['Average Sale Value', money(averageSale), `${sales.length} sale transactions`, 'green'],
+          ['Sales Transactions', sales.length, 'In selected date range', 'purple'],
+          ['Material Waste', `${waste.reduce((sum, sale) => sum + Number(sale.amount || 0), 0).toLocaleString()} units`, 'In selected date range', 'yellow'],
+        ].map(([label, value, note, color]) => (
+          <article className="stat-card" key={label}>
+            <div className="stat-head"><span>{label}</span><span className={`stat-icon ${color}`}>●</span></div>
+            <div className="stat-number">{value}</div><div className="stat-foot">{note}</div>
+          </article>
+        ))}
+      </div>
+      <div className="sales-dashboard-charts">
+        <section className="card chart-card sales-line-card">
+          <div className="chart-head"><div><h2 className="card-title">Sales over time</h2><div className="chart-total">{money(revenue)}</div><div className="card-sub">Revenue · {rangeLabel.toLowerCase()}</div></div></div>
+          <div className="sales-line-wrap">
+            <svg className="sales-line-chart" viewBox="0 0 1000 240" preserveAspectRatio="none" role="img" aria-label={`Sales over time for ${rangeLabel.toLowerCase()}`}>
+              {[40, 95, 150, 205].map((y) => <line key={y} x1="40" x2="960" y1={y} y2={y} />)}
+              <polygon className="sales-area" points={areaPoints} />
+              <polyline className="sales-line" points={linePoints} />
+            </svg>
+          </div>
+          <div className="sales-chart-labels" style={{ gridTemplateColumns: `repeat(${buckets.length}, minmax(0, 1fr))` }}>
+            {buckets.map((bucket, index) => <span key={`${bucket.label}-${index}`}>{period !== 'month' || index % 4 === 0 || index === buckets.length - 1 ? bucket.label : ''}</span>)}
+          </div>
+        </section>
+        <section className="card chart-card">
+          <div className="chart-head"><div><h2 className="card-title">Average sale value</h2><div className="chart-total">{money(averageSale)}</div><div className="card-sub">By {period === 'year' ? 'month' : 'day'}</div></div></div>
+          <div className="sales-average-chart" role="img" aria-label={`Average sale value by ${period === 'year' ? 'month' : 'day'}`}>
+            {buckets.map((bucket, index) => (
+              <div className="sales-average-column" key={`${bucket.label}-${index}`}>
+                <span className="sales-average-bar" title={`${bucket.label}: ${money(bucket.average)}`} style={{ height: `${bucket.average ? Math.max(4, bucket.average / maxAverage * 100) : 0}%` }} />
+                {(period !== 'month' || index % 4 === 0 || index === buckets.length - 1) && <span>{bucket.label}</span>}
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+      <Card title="Recent activity" subtitle="Latest transactions in the selected range">
+        <div className="activity-list">
+          {recentSales.length ? recentSales.map((sale) => (
+            <div className="activity-item" key={sale.id}>
+              <div className={`activity-icon ${sale.type === 'Sale' ? 'sale' : 'waste'}`}>●</div>
+              <div className="activity-copy"><strong>{sale.name}</strong><span>{sale.date} · {sale.order || '—'}</span></div>
+              <div className={`activity-value ${sale.type === 'Waste' ? 'negative' : ''}`}>{sale.type === 'Waste' ? `− ${sale.amount} units` : money(sale.amount)}</div>
+            </div>
+          )) : <p className="empty">No activity for the selected filters.</p>}
+        </div>
+      </Card>
     </>
   );
 }
 
-function Settings({ data, mutate, openModal, notify }) {
-  async function downloadBackup() {
-    const response = await fetch('/api/backup');
-    if (!response.ok) throw new Error('Could not download backup.');
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = 'printflow-backup.json';
-    anchor.click();
-    URL.revokeObjectURL(url);
-    notify('Your backup has been downloaded.');
-  }
+function Settings({ data, mutate, notify }) {
+  const [values, setValues] = useState(() => ({
+    businessName: data.settings.businessName,
+    owner: data.settings.owner,
+  }));
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
 
-  async function importBackup(event) {
-    const file = event.target.files?.[0];
-    if (!file) return;
+  useEffect(() => {
+    setValues({ businessName: data.settings.businessName, owner: data.settings.owner });
+  }, [data.settings.businessName, data.settings.owner]);
+
+  async function save(event) {
+    event.preventDefault();
+    setSaving(true);
+    setError('');
     try {
-      const backup = JSON.parse(await file.text());
-      await mutate('/api/backup/import', { method: 'POST', body: JSON.stringify(backup) });
-      notify('Backup imported successfully.');
-    } catch (error) {
-      notify(error instanceof SyntaxError ? 'This backup file is not valid JSON.' : error.message);
+      await mutate('/api/settings', { method: 'PUT', body: JSON.stringify(values) });
+      notify('Business profile saved.');
+    } catch (exception) {
+      setError(exception.message);
+    } finally {
+      setSaving(false);
     }
   }
 
   return (
     <>
-      <ModuleHeader title="Settings" description="Manage your store preferences and pricing." />
-      <div className="stack" style={{ maxWidth: 750 }}>
+      <ModuleHeader title="Settings" description="Update your business profile and workspace details." />
+      <div className="stack settings-stack">
         <Card title="Business profile" subtitle="Your shop details shown across PrintFlow">
-          <div className="form-grid">
-            <div className="field"><label htmlFor="business-name">Business name</label><input id="business-name" value={data.settings.businessName} readOnly /></div>
-            <div className="field"><label htmlFor="currency">Currency</label><select id="currency" value={data.settings.currency} disabled><option>{data.settings.currency}</option></select></div>
-            <div className="field"><label htmlFor="owner">Owner</label><input id="owner" value={data.settings.owner} readOnly /></div>
-            <div className="field"><label htmlFor="timezone">Timezone</label><select id="timezone" value={data.settings.timezone} disabled><option>{data.settings.timezone}</option></select></div>
-          </div>
-        </Card>
-        <Card title="Pricing matrix" subtitle="Set your standard rates per page or service" link="Edit rates" onLink={() => openModal({ kind: 'rates' })}>
-          <div className="pricing-list">{data.rates.map((rate) => <div className="price-row" key={rate.name}><span>{rate.name}</span><strong>{money(rate.price)} / page</strong></div>)}</div>
-        </Card>
-        <Card title="Data & privacy" subtitle="Your PrintFlow workspace is stored on the server.">
-          <div className="settings-actions"><button className="btn" type="button" onClick={downloadBackup}>Download a backup</button><label className="btn"><span>Import backup</span><input className="visually-hidden" type="file" accept="application/json,.json" onChange={importBackup} /></label></div>
+          <form className="settings-form" onSubmit={save}>
+            {error && <p className="login-error" role="alert">{error}</p>}
+            <div className="settings-fields">
+              <div className="field"><label htmlFor="business-name">Business name</label><input id="business-name" value={values.businessName} maxLength={80} onChange={(event) => setValues((current) => ({ ...current, businessName: event.target.value }))} required /></div>
+              <div className="field"><label htmlFor="owner">Owner</label><input id="owner" value={values.owner} maxLength={80} onChange={(event) => setValues((current) => ({ ...current, owner: event.target.value }))} required /></div>
+              <div className="field"><label htmlFor="currency">Currency</label><input id="currency" value={data.settings.currency} readOnly /></div>
+              <div className="field"><label htmlFor="timezone">Timezone</label><input id="timezone" value={data.settings.timezone} readOnly /></div>
+            </div>
+            <p className="settings-note">Currency and timezone are fixed workspace defaults.</p>
+            <div className="form-actions settings-actions"><button className="btn primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save changes'}</button></div>
+          </form>
         </Card>
       </div>
     </>
@@ -872,8 +1050,8 @@ function Settings({ data, mutate, openModal, notify }) {
 
 function RecordModal({ kind, record, data, mutate, notify, onClose }) {
   const [values, setValues] = useState(() => {
-    if (record) return { ...record };
-    if (kind === 'order') return { customer: '', item: '', due: new Date().toISOString().slice(0, 10), amount: '', stockId: data.inventory[0]?.id || '', quantity: '', status: 'Pending', paymentMethod: 'Cash' };
+    if (record) return kind === 'order' ? { ...record, paymentMethod: record.paymentMethod || 'Cash' } : { ...record };
+    if (kind === 'order') return { customer: '', item: '', due: new Date().toISOString().slice(0, 10), pickupTime: '09:00', amount: '', stockId: data.inventory[0]?.id || '', quantity: '', status: 'Pending', paymentMethod: 'Cash' };
     if (kind === 'product') return { name: '', category: 'Paper', stock: '', capacity: '', unit: 'sheets', unitCost: '' };
     if (kind === 'customer') return { name: '', contact: '', phone: '', orders: 0, status: 'Active' };
     if (kind === 'waste') return { name: '', amount: '', stockId: data.inventory[0]?.id || '' };
@@ -910,9 +1088,10 @@ function RecordModal({ kind, record, data, mutate, notify, onClose }) {
       <form onSubmit={submit}>
         {kind === 'order' && (
           <div className="form-grid">
-            <div className="field"><label htmlFor="order-customer">Customer name</label><input id="order-customer" value={values.customer} onChange={(event) => setField('customer', event.target.value)} required /></div>
+            <div className="field"><label htmlFor="order-customer">Customer name</label><input id="order-customer" value={values.customer} onChange={(event) => setField('customer', event.target.value)} readOnly={Boolean(record)} required />{record && <span className="current-file">Customer identity and order ownership are locked after creation.</span>}</div>
             <div className="field"><label htmlFor="order-item">Print item / service</label><input id="order-item" value={values.item} onChange={(event) => setField('item', event.target.value)} required /></div>
             <div className="field"><label htmlFor="order-due">Due date</label><input id="order-due" type="date" value={values.due} onChange={(event) => setField('due', event.target.value)} required /></div>
+            <div className="field"><label htmlFor="order-pickup-time">Pickup time</label><input id="order-pickup-time" type="time" value={values.pickupTime || '09:00'} onChange={(event) => setField('pickupTime', event.target.value)} required /></div>
             <div className="field"><label htmlFor="order-amount">Order total (₱)</label><input id="order-amount" type="number" min="0.01" step="0.01" value={values.amount} onChange={(event) => setField('amount', event.target.value)} required /></div>
             <div className="field"><label htmlFor="order-material">Material to use</label><select id="order-material" value={values.stockId} onChange={(event) => setField('stockId', event.target.value)} required>{data.inventory.map((item) => <option value={item.id} key={item.id}>{item.name} ({item.stock} {item.unit})</option>)}</select></div>
             <div className="field"><label htmlFor="order-quantity">Material quantity</label><input id="order-quantity" type="number" min="0" value={values.quantity} onChange={(event) => setField('quantity', event.target.value)} required /></div>
@@ -962,10 +1141,17 @@ function CustomerPortal({ session, onLogout, onSessionChange, darkMode, onToggle
   const [selectedRateName, setSelectedRateName] = useState('');
   const [quantity, setQuantity] = useState(1);
   const [requestOpen, setRequestOpen] = useState(false);
+  const [receiptOrder, setReceiptOrder] = useState(null);
+  const [downloadingReceipt, setDownloadingReceipt] = useState(false);
+  const knownCompletedOrders = useRef(null);
   const [notice, setNotice] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [printFile, setPrintFile] = useState(null);
   const [profileOpen, setProfileOpen] = useState(false);
+  const defaultPickupDate = new Date();
+  defaultPickupDate.setDate(defaultPickupDate.getDate() + 3);
+  const [pickupDate, setPickupDate] = useState(`${defaultPickupDate.getFullYear()}-${String(defaultPickupDate.getMonth() + 1).padStart(2, '0')}-${String(defaultPickupDate.getDate()).padStart(2, '0')}`);
+  const [pickupTime, setPickupTime] = useState('09:00');
   const selectedRate = serviceRates.find((rate) => rate.name === selectedRateName && Number(rate.price) > 0);
   const quantityValue = Number(quantity);
   const estimatedTotal = selectedRate && Number.isSafeInteger(quantityValue) && quantityValue > 0
@@ -973,11 +1159,21 @@ function CustomerPortal({ session, onLogout, onSessionChange, darkMode, onToggle
     : 0;
 
   async function refresh() {
-    setOrders(await api('/api/customer/orders'));
+    const customerOrders = await api('/api/customer/orders');
+    setOrders(customerOrders);
     setOrdersError('');
+    return customerOrders;
   }
   useEffect(() => {
-    refresh().catch((error) => setOrdersError(error.message));
+    refresh()
+      .then((customerOrders) => {
+        knownCompletedOrders.current = new Set(
+          customerOrders
+            .filter((order) => order.status === 'Completed')
+            .map((order) => order.id)
+        );
+      })
+      .catch((error) => setOrdersError(error.message));
     api('/api/customer/rates')
       .then((rates) => {
         setServiceRates(rates);
@@ -1008,6 +1204,45 @@ function CustomerPortal({ session, onLogout, onSessionChange, darkMode, onToggle
     refresh().catch((error) => setOrdersError(error.message));
   }
 
+  async function downloadReceipt(order) {
+    setDownloadingReceipt(true);
+    try {
+      const response = await fetch(`/api/customer/orders/${encodeURIComponent(order.id)}/receipt`);
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.error || 'Could not download the receipt.');
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `PrintFlow-${order.id}-Receipt.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setNotice(`Receipt downloaded for ${order.id}.`);
+    } catch (error) {
+      setNotice(error.message);
+    } finally {
+      setDownloadingReceipt(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!knownCompletedOrders.current) return;
+    for (const order of orders) {
+      if (order.status !== 'Completed' || Number(order.amount) <= 0) continue;
+      if (knownCompletedOrders.current.has(order.id)) continue;
+      knownCompletedOrders.current.add(order.id);
+      downloadReceipt(order);
+    }
+  }, [orders]);
+
+  function printReceipt() {
+    window.setTimeout(() => window.print(), 50);
+  }
+
   return (
     <main className="customer-page">
       <header className="customer-topbar">
@@ -1018,13 +1253,46 @@ function CustomerPortal({ session, onLogout, onSessionChange, darkMode, onToggle
         </div>
       </header>
       <div className="customer-content">
-        <div className="customer-welcome"><div><span className="eyebrow">CUSTOMER PORTAL</span><h1>Your print jobs</h1><p>Welcome back, {session.name.split(' ')[0]}. Track your orders and view your print history.</p></div><button className="btn primary" type="button" onClick={() => { setNotice(''); setPrintFile(null); setQuantity(1); setRequestOpen(true); }}>＋ New print request</button></div>
+        <div className="customer-welcome"><div><span className="eyebrow">CUSTOMER PORTAL</span><h1>Welcome to Eprintshop NU!</h1><p>Welcome back, {session.name.split(' ')[0]}. Track your orders and view your print history.</p></div><button className="btn primary" type="button" onClick={() => { setNotice(''); setPrintFile(null); setQuantity(1); setRequestOpen(true); }}>＋ New print request</button></div>
         {notice && !requestOpen && <p className="request-notice" role="status">{notice}</p>}
-        <section className="customer-summary"><article className="stat-card"><div className="stat-head">Active orders</div><div className="stat-number">{orders.filter((order) => order.status !== 'Completed').length}</div><div className="stat-foot">Currently in production</div></article><article className="stat-card"><div className="stat-head">Completed orders</div><div className="stat-number">{orders.filter((order) => order.status === 'Completed').length}</div><div className="stat-foot">Orders fulfilled</div></article><article className="stat-card"><div className="stat-head">Account status</div><div className="stat-number customer-status">{session.verified ? <VerifiedBadge /> : 'Active'}</div><div className="stat-foot">{session.verified ? 'Verified by the print shop' : 'Customer account'}</div></article></section>
-        <section className="card customer-orders"><div className="card-head"><div><h2 className="card-title">Order history</h2><div className="card-sub">Your recent print jobs and their status</div></div><span className="customer-order-count">{orders.length} recent orders</span></div>{ordersError && <p className="request-notice" role="alert">{ordersError} <button className="text-link" type="button" onClick={() => refresh().catch((error) => setOrdersError(error.message))}>Retry</button></p>}<Table headers={['Order number', 'Print item', 'Uploaded file', 'Payment', 'Due date', 'Status', 'Total', 'Receipt']}>{orders.map((order) => <tr key={order.id}><td className="order-id">{order.id}</td><td><strong>{order.item}</strong></td><td>{order.fileName || '—'}</td><td>{order.paymentMethod || 'Cash'} · {order.paymentStatus || 'Unpaid'}</td><td>{order.due}</td><td><Badge value={order.status} /></td><td><strong>{money(order.amount)}</strong></td><td>{order.status === 'Completed' && Number(order.amount) > 0 ? <a className="text-link" href={`/api/customer/orders/${encodeURIComponent(order.id)}/receipt`}>Download PDF</a> : order.status === 'Completed' ? 'Final total pending' : '—'}</td></tr>)}</Table></section>
+        <section className="customer-summary"><article className="stat-card"><div className="stat-head">Active orders</div><div className="stat-number">{orders.filter((order) => order.status !== 'Completed').length}</div><div className="stat-foot">Currently in production</div></article><article className="stat-card"><div className="stat-head">Completed orders</div><div className="stat-number">{orders.filter((order) => order.status === 'Completed').length}</div><div className="stat-foot">Orders fulfilled</div></article><article className="stat-card"><div className="stat-head">Account status</div><div className="stat-number customer-status">{session.active ? 'Active' : 'Inactive'}</div><div className="stat-foot">Customer account</div></article></section>
+        <section className="card customer-orders"><div className="card-head"><div><h2 className="card-title">Order history</h2><div className="card-sub">Your recent print jobs and pickup schedule</div></div><span className="customer-order-count">{orders.length} recent orders</span></div>{ordersError && <p className="request-notice" role="alert">{ordersError} <button className="text-link" type="button" onClick={() => refresh().catch((error) => setOrdersError(error.message))}>Retry</button></p>}<Table headers={['Order number', 'Print item', 'Uploaded file', 'Payment', 'Pickup', 'Status', 'Total', 'Receipt']}>{orders.map((order) => <tr key={order.id}><td className="order-id">{order.id}</td><td><strong>{order.item}</strong></td><td>{order.fileName || '—'}</td><td>{order.paymentMethod || 'Cash'} · {order.paymentStatus || 'Unpaid'}</td><td>{pickupLabel(order)}</td><td><Badge value={order.status} /></td><td><strong>{money(order.amount)}</strong></td><td>{order.status === 'Completed' && Number(order.amount) > 0 ? <button className="text-link" type="button" onClick={() => setReceiptOrder(order)}>Print receipt</button> : order.status === 'Completed' ? 'Final total pending' : '—'}</td></tr>)}</Table></section>
         <p className="portal-note">Orders are persisted in the PrintFlow server and belong to this demo session.</p>
       </div>
       {profileOpen && <Modal title="Profile & security" onClose={() => setProfileOpen(false)}><ProfileSettings session={session} onSessionChange={updateSession} notify={setNotice} /></Modal>}
+      {receiptOrder && (
+        <Modal title="Official receipt" subtitle={`Receipt for ${receiptOrder.id}`} onClose={() => setReceiptOrder(null)}>
+          <article className="receipt-document">
+            <header className="receipt-document-head">
+              <div className="receipt-business-mark">PF</div>
+              <div><h2>{session.name ? 'PrintFlow' : 'PrintFlow'}</h2><p>PRINT &amp; SERVICES</p></div>
+              <span>OFFICIAL RECEIPT</span>
+            </header>
+            <div className="receipt-meta">
+              <div><span>Receipt No.</span><strong>{receiptOrder.id}</strong></div>
+              <div><span>Date</span><strong>{receiptOrder.completedAt || receiptOrder.due}</strong></div>
+              <div><span>Customer</span><strong>{session.name}</strong></div>
+              <div><span>Pickup</span><strong>{pickupLabel(receiptOrder)}</strong></div>
+            </div>
+            <div className="receipt-summary">
+              <div className="receipt-summary-head"><span>ORDER SUMMARY</span></div>
+              <div className="receipt-item"><div><strong>{receiptOrder.item}</strong><span>Quantity: {receiptOrder.quantity || 1}{receiptOrder.paper ? ` · Paper: ${receiptOrder.paper}` : ''}</span></div><strong>{money(receiptOrder.amount)}</strong></div>
+              <dl>
+                <div><dt>Payment method</dt><dd>{receiptOrder.paymentMethod || 'Cash'}</dd></div>
+                <div><dt>Payment status</dt><dd className="receipt-paid">{receiptOrder.paymentStatus || 'Unpaid'}</dd></div>
+                {receiptOrder.paidAt && <div><dt>Paid on</dt><dd>{receiptOrder.paidAt}</dd></div>}
+              </dl>
+              <div className="receipt-total"><span>Total paid</span><strong>{money(receiptOrder.amount)}</strong></div>
+            </div>
+            <p className="receipt-thanks">Thank you for your business!</p>
+          </article>
+          <div className="form-actions receipt-actions">
+            <button className="btn" type="button" onClick={() => setReceiptOrder(null)}>Close</button>
+            <button className="btn" type="button" onClick={printReceipt}>Print receipt</button>
+            <button className="btn primary" type="button" disabled={downloadingReceipt} onClick={() => downloadReceipt(receiptOrder)}>{downloadingReceipt ? 'Downloading…' : 'Download PDF'}</button>
+          </div>
+        </Modal>
+      )}
       {requestOpen && (
         <Modal title="New print request" subtitle="Add your print details and select a document." onClose={() => setRequestOpen(false)}>
           <form onSubmit={submitRequest}>
@@ -1032,6 +1300,8 @@ function CustomerPortal({ session, onLogout, onSessionChange, darkMode, onToggle
               <div className="field full"><label htmlFor="request-service">Print service</label><select id="request-service" name="rateName" value={selectedRate?.name || ''} onChange={(event) => setSelectedRateName(event.target.value)} required disabled={serviceRatesLoading || serviceRates.length === 0}><option value="">{serviceRatesLoading ? 'Loading rates…' : 'Choose a service'}</option>{serviceRates.map((rate) => <option value={rate.name} key={rate.name} disabled={Number(rate.price) <= 0}>{rate.name} — {money(rate.price)} per page</option>)}</select></div>
               <div className="field"><label htmlFor="request-quantity">Quantity (pages)</label><input id="request-quantity" name="quantity" type="number" min="1" step="1" value={quantity} onChange={(event) => setQuantity(event.target.value)} required /></div>
               <div className="field"><label htmlFor="request-paper">Paper type</label><select id="request-paper" name="paper" defaultValue="A4"><option>A4</option><option>A3</option><option>Photo paper</option><option>Other</option></select></div>
+              <div className="field"><label htmlFor="request-pickup-date">Pickup date</label><input id="request-pickup-date" name="pickupDate" type="date" value={pickupDate} min={new Date().toISOString().slice(0, 10)} onChange={(event) => setPickupDate(event.target.value)} required /></div>
+              <div className="field"><label htmlFor="request-pickup-time">Pickup time</label><input id="request-pickup-time" name="pickupTime" type="time" value={pickupTime} onChange={(event) => setPickupTime(event.target.value)} required /></div>
               <div className="field"><label htmlFor="request-payment">Payment method</label><select id="request-payment" name="paymentMethod" defaultValue="Cash"><option>Cash</option><option>GCash</option></select></div>
               <div className="field full"><label htmlFor="request-description">Print instructions (optional)</label><input id="request-description" name="item" type="text" maxLength="200" placeholder="e.g. Double-sided, color copies" /></div>
               <div className="field full"><label htmlFor="customer-print-file">File to print</label><input id="customer-print-file" name="file" className="file-input" type="file" accept=".pdf,.jpg,.jpeg,.png,.gif,.webp,.tif,.tiff,.doc,.docx,.ppt,.pptx,.xls,.xlsx" required onChange={(event) => { setPrintFile(event.target.files?.[0] || null); setNotice(''); }} /><span className="current-file">{printFile ? `Selected: ${printFile.name} (${(printFile.size / (1024 * 1024)).toFixed(1)} MB)` : 'PDF, common image, and Office files; maximum 25 MB.'}</span></div>
