@@ -11,7 +11,7 @@ npm run server
 npm run dev
 ```
 
-`npm run dev` opens the administrator login at `http://localhost:5173/admin`. Vite proxies API requests to `http://localhost:4173`; keep both terminals running.
+Open the Vite URL and use the API at `http://localhost:4173`.
 For one-process production output, run `npm run start`.
 
 PrintFlow connects to the local MongoDB server at `mongodb://127.0.0.1:27017/printflow` by default. On first startup, existing MongoDB `app_state` data (or legacy JSON files in `data/`) is migrated into separate `users`, `customers`, `inventory`, `rates`, `settings`, `orders`, `sales`, and `activity_logs` collections. The old `app_state` document is retained as a migration snapshot; subsequent changes use the separate collections. Print files remain in `data/uploads/`.
