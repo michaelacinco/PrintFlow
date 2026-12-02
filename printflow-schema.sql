@@ -16,17 +16,12 @@ CREATE TABLE IF NOT EXISTS `users` (
   `phone` varchar(30) NOT NULL DEFAULT '',
   `password_hash` varchar(255) NOT NULL,
   `role` enum('admin', 'staff', 'customer') NOT NULL,
-  `verified` tinyint(1) NOT NULL DEFAULT 0,
   `active` tinyint(1) NOT NULL DEFAULT 1,
-  `font_size` tinyint unsigned NOT NULL DEFAULT 16,
   `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_users_email` (`email`),
   UNIQUE KEY `uq_users_username` (`username`),
-  KEY `idx_users_role_active` (`role`, `active`),
-  CONSTRAINT `chk_users_verified` CHECK (`verified` IN (0, 1)),
-  CONSTRAINT `chk_users_active` CHECK (`active` IN (0, 1)),
-  CONSTRAINT `chk_users_font_size` CHECK (`font_size` IN (14, 16, 18, 20))
+  KEY `idx_users_role_active` (`role`, `active`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS `customers` (

@@ -4,12 +4,13 @@ PrintFlow is a responsive printing-business management dashboard built with Reac
 
 ## Run locally
 
-Run `npm install`, then in separate terminals:
+Run `npm install`, then start everything with:
 
 ```bash
-npm run server
 npm run dev
 ```
+
+This starts both the backend at `http://localhost:4173` and Vite at `http://localhost:5173`. To start them separately, use `npm run server` and `npm run dev:client` in separate terminals.
 
 Open the Vite URL and use the API at `http://localhost:4173`.
 For one-process production output, run `npm run start`.
@@ -32,15 +33,15 @@ Customers can attach one PDF, common image (JPG, PNG, GIF, WebP, or TIFF), or Of
 
 Customers choose a print service and page quantity; the estimated order total updates automatically as the service rate multiplied by quantity and is saved with the request. An administrator may adjust the final total and records payment once received. Cash or GCash records the requested method only; payments are not processed online. Orders need a positive total before completion, and customers can download a PDF receipt after the order is marked complete.
 
-Administrators can manage customer and employee accounts, manually mark accounts as verified, and review profile/payment changes in the activity log. No email verification is sent. Users can update their profile and password from Profile & security and switch between light and dark themes. Theme preference is saved in the current browser.
+Administrators can manage customer and employee accounts and review profile/payment changes in the activity log. Users can update their profile and password from Profile & security and switch between light and dark themes. Theme preference is saved in the current browser.
 
 ## Record management
 
-Administrators can manage order operations and inventory, but cannot change an order's customer identity or ownership after creation. Customer records and user accounts are read-only in the admin workspace; customers and users update their own account information. Backup imports preserve the existing customer records.
+Administrators can create, edit, and delete orders, inventory, and customer records from the admin workspace. Editing a customer record also updates its linked customer account and order references. Customer users can update their own account information from the customer portal. Backup imports include customer records and user accounts.
 
 The initial demo dataset contains ten customer records. When an existing PrintFlow MongoDB database starts, missing demo customer records are added without replacing matching or existing customer records.
 
-The Products page shows stock and optional purchase cost per stock unit. Existing products without a recorded cost display “Not set”; this value is informational and does not change customer service rates.
+The Products page links A4 Paper to Black & White Printing, Bond Paper to Photocopy, Ink Cartridge to Color Printing, Photo and Glossy Paper to Photo Printing, and Vinyl Sticker to Paper Cutting. Linked unit costs match the corresponding Pricing Matrix rates and update when those rates change. Other products require a manually entered unit cost.
 
 ## Source files
 

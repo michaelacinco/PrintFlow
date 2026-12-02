@@ -16,7 +16,7 @@
       --shadow: 0 5px 22px rgba(25, 37, 69, .045);
     }
     * { box-sizing: border-box; }
-    body { min-width: 1200px; margin: 0; background: var(--canvas); color: var(--ink); font: 1rem/1.5 Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
+    body { min-width: 0; margin: 0; background: var(--canvas); color: var(--ink); font: 1rem/1.5 Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
     button, input, select { font: inherit; }
     button { cursor: pointer; }
     .sidebar { position: fixed; inset: 0 auto 0 0; z-index: 20; width: 248px; display: flex; flex-direction: column; padding: 27px 16px 18px; color: #b6bfd5; background: var(--navy); }
@@ -364,8 +364,8 @@
     .badge.unpaid { color: #bb830f; background: #fff5d9; }
     .product-item { display: flex; align-items: center; gap: 9px; min-width: 150px; }
     .product-marker { width: 30px; height: 30px; display: grid; flex: 0 0 auto; place-items: center; color: #4263eb; border-radius: 9px; background: #edf1ff; font-size: .75rem; font-weight: 750; }
-    .product-actions { display: flex; align-items: center; gap: 5px; }
-    .product-action { min-height: 27px; padding: 0 8px; color: #53607b; border: 1px solid #e6e9f1; border-radius: 6px; background: #fff; font-size: .6875rem; font-weight: 650; }
+    .product-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 184px; }
+    .product-action { min-height: 36px; padding: 0 10px; color: #53607b; border: 1px solid #e6e9f1; border-radius: 6px; background: #fff; font-size: .75rem; font-weight: 650; white-space: nowrap; }
     .product-action:hover { color: var(--blue); border-color: #bfc9ea; background: #fafbff; }
     .product-action:disabled { cursor: not-allowed; opacity: .48; }
     .product-action.delete { color: #c33f4a; }
@@ -965,6 +965,20 @@
       .card { padding: 16px 14px; }
       table { font-size: .75rem; }
       td { padding: 12px 8px; }
+      .module-card { padding: 14px 12px; }
+      .customer-table-wrap { overflow: visible; }
+      .customer-table-wrap table,
+      .customer-table-wrap tbody { display: block; width: 100%; }
+      .customer-table-wrap thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+      .customer-table-wrap tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; margin-bottom: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--white); }
+      .customer-table-wrap tbody tr:last-child { margin-bottom: 0; }
+      .customer-table-wrap tbody td { display: grid; align-content: start; gap: 3px; min-width: 0; padding: 0; border: 0; white-space: normal; overflow-wrap: anywhere; }
+      .customer-table-wrap tbody td::before { color: var(--muted); content: attr(data-label); font-size: .625rem; font-weight: 650; }
+      .customer-table-wrap tbody td[data-label="Customer name"],
+      .customer-table-wrap tbody td[data-label="Contact information"],
+      .customer-table-wrap tbody td[data-label="Actions"] { grid-column: 1 / -1; }
+      .customer-table-wrap .product-actions { min-width: 0; width: 100%; }
+      .customer-table-wrap .product-action { flex: 1 1 70px; min-height: 40px; }
     }
 
     :root[data-theme="dark"] .sidebar {

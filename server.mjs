@@ -15,8 +15,10 @@ const storageDirectory = path.dirname(dataFile);
 const accountsFile = path.join(storageDirectory, 'accounts.json');
 const uploadDirectory = path.join(storageDirectory, 'uploads');
 const auditFile = path.join(storageDirectory, 'activity-log.json');
+const sessionsFile = path.join(storageDirectory, 'sessions.json');
 const mongoUri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/printflow';
 const port = Number(process.env.PORT || 4173);
+const sessionLifetimeMs = 30 * 24 * 60 * 60 * 1000;
 const app = express();
 let mongoClient;
 let mongoCollections;
@@ -155,6 +157,33 @@ function ensureInventoryUnitCosts(value) {
   return changed;
 }
 
+const inventoryRateByName = {
+  'a4 paper': 'Black & White Printing',
+  'bond paper': 'Photocopy',
+  'ink cartridge': 'Color Printing',
+  'photo paper': 'Photo Printing',
+  'glossy paper': 'Photo Printing',
+  'vinyl sticker': 'Paper Cutting',
+};
+
+function mappedInventoryUnitCost(item) {
+  const rateName = inventoryRateByName[String(item.name || '').trim().toLowerCase()];
+  const rate = rateName && data.rates.find((candidate) => candidate.name === rateName);
+  return rate && Number.isFinite(Number(rate.price)) ? Number(rate.price) : null;
+}
+
+function syncInventoryUnitCostsFromRates() {
+  let changed = false;
+  for (const item of data.inventory) {
+    const cost = mappedInventoryUnitCost(item);
+    if (cost !== null && Number(item.unitCost) !== cost) {
+      item.unitCost = cost;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 ensureInventoryUnitCosts(data);
 
 function validData(value) {
@@ -162,9 +191,9 @@ function validData(value) {
 }
 
 const testAccounts = process.env.NODE_ENV === 'test' ? [
-  { id: 'test-admin', email: 'admin@printflow.test', username: 'test.admin', phone: '', passwordHash: bcrypt.hashSync('test-only-password', 10), role: 'admin', name: 'Test Administrator', verified: true, active: true, fontSize: 16 },
-  { id: 'test-customer', email: 'mia.santos@email.com', username: 'mia.santos', phone: '', passwordHash: bcrypt.hashSync('test-only-password', 10), role: 'customer', name: 'Mia Santos', verified: false, active: true, fontSize: 16 },
-  { id: 'test-staff', email: 'staff@printflow.test', username: 'test.staff', phone: '', passwordHash: bcrypt.hashSync('test-only-password', 10), role: 'staff', name: 'Test Staff', verified: false, active: true, fontSize: 16 },
+  { id: 'test-admin', email: 'admin@printflow.test', username: 'test.admin', phone: '', passwordHash: bcrypt.hashSync('test-only-password', 10), role: 'admin', name: 'Test Administrator', active: true },
+  { id: 'test-customer', email: 'mia.santos@email.com', username: 'mia.santos', phone: '', passwordHash: bcrypt.hashSync('test-only-password', 10), role: 'customer', name: 'Mia Santos', active: true },
+  { id: 'test-staff', email: 'staff@printflow.test', username: 'test.staff', phone: '', passwordHash: bcrypt.hashSync('test-only-password', 10), role: 'staff', name: 'Test Staff', active: true },
 ] : [];
 let accounts = fs.existsSync(accountsFile) ? JSON.parse(fs.readFileSync(accountsFile, 'utf8')) : testAccounts;
 if (!Array.isArray(accounts) || accounts.some((account) => !account.email || !account.passwordHash || !account.role || !account.name)) {
@@ -175,9 +204,9 @@ function normalizeAccounts() {
     if (!account.id) account.id = crypto.randomUUID();
     if (!account.username) account.username = account.email.split('@')[0];
     if (!account.phone) account.phone = '';
-    if (typeof account.verified !== 'boolean') account.verified = false;
+    delete account.verified;
+    delete account.fontSize;
     if (typeof account.active !== 'boolean') account.active = true;
-    if (![14, 16, 18, 20].includes(account.fontSize)) account.fontSize = 16;
     if (!account.createdAt) account.createdAt = new Date().toISOString();
   }
 }
@@ -199,8 +228,53 @@ for (const order of data.orders) {
   if (account) order.customerEmail = account.email;
 }
 const sessions = new Map();
+if (fs.existsSync(sessionsFile)) {
+  try {
+    const savedSessions = JSON.parse(fs.readFileSync(sessionsFile, 'utf8'));
+    for (const [tokenHash, session] of savedSessions) {
+      if (session?.accountId && Number(session.expiresAt) > Date.now()) sessions.set(tokenHash, session);
+    }
+    fs.writeFileSync(sessionsFile, JSON.stringify([...sessions]));
+  } catch {
+    fs.writeFileSync(sessionsFile, '[]');
+  }
+}
+
+function saveSessions() {
+  fs.writeFileSync(sessionsFile, JSON.stringify([...sessions]));
+}
+
+function sessionForToken(token) {
+  if (!token) return null;
+  const key = crypto.createHash('sha256').update(token).digest('hex');
+  const session = sessions.get(key);
+  if (!session) return null;
+  if (session.expiresAt <= Date.now()) {
+    sessions.delete(key);
+    saveSessions();
+    return null;
+  }
+  return session;
+}
+
+function revokeAccountSessions(accountId) {
+  for (const [key, session] of sessions) if (session.accountId === accountId) sessions.delete(key);
+  saveSessions();
+}
 
 app.use(express.json({ limit: '2mb' }));
+
+app.get('/api/health', async (req, res) => {
+  if (!mongoClient || !mongoCollections) {
+    return res.status(503).json({ connected: false, database: null, error: 'MongoDB is not initialized.' });
+  }
+  try {
+    await mongoClient.db().command({ ping: 1 });
+    return res.json({ connected: true, database: mongoClient.db().databaseName });
+  } catch (error) {
+    return res.status(503).json({ connected: false, database: mongoClient.db().databaseName, error: error.message });
+  }
+});
 
 const allowedPrintFiles = {
   '.pdf': ['application/pdf'],
@@ -275,13 +349,11 @@ function profileFields(input, account) {
     email: String(input.email ?? account.email).trim().toLowerCase(),
     username: String(input.username ?? account.username).trim().toLowerCase(),
     phone: String(input.phone ?? account.phone ?? '').trim(),
-    fontSize: Number(input.fontSize ?? account.fontSize),
   };
   if (!fields.name || fields.name.length > 80) return { error: 'Name must be between 1 and 80 characters.' };
   if (!validEmail(fields.email)) return { error: 'Enter a valid email address.' };
   if (!/^[a-z0-9._-]{3,30}$/.test(fields.username)) return { error: 'Username must be 3–30 letters, numbers, dots, underscores, or hyphens.' };
   if (fields.phone && !validPhone(fields.phone)) return { error: 'Enter a valid contact number.' };
-  if (![14, 16, 18, 20].includes(fields.fontSize)) return { error: 'Choose a supported font size.' };
   if (accounts.some((item) => item.id !== account.id && (item.email === fields.email || item.username.toLowerCase() === fields.username))) {
     return { error: 'That email or username is already in use.' };
   }
@@ -318,8 +390,8 @@ async function updateAccount(account, fields, actor, action = 'profile.updated')
 }
 
 function publicAccount(account) {
-  const { id, name, email, username, phone, role, verified, active, fontSize, createdAt } = account;
-  return { id, name, email, username, phone, role, verified, active, fontSize, createdAt };
+  const { id, name, email, username, phone, role, active, createdAt } = account;
+  return { id, name, email, username, phone, role, active, createdAt };
 }
 
 async function logActivity(actor, target, action, changes) {
@@ -359,14 +431,28 @@ function validatePrintFlowState(state) {
 }
 
 function normalizePrintFlowState() {
-  ensureInventoryUnitCosts(data);
+  let changed = ensureInventoryUnitCosts(data);
   normalizeAccounts();
   for (const order of data.orders) {
-    if (order.customerEmail) continue;
-    const customer = data.customers.find((item) => item.name === order.customer);
-    const account = customer && accounts.find((item) => item.role === 'customer' && item.email === customer.contact.toLowerCase());
-    if (account) order.customerEmail = account.email;
+    const customer = data.customers.find((item) => item.id === order.customerId)
+      || data.customers.find((item) => item.contact?.toLowerCase() === order.customerEmail?.toLowerCase())
+      || data.customers.find((item) => item.name?.toLowerCase() === order.customer?.toLowerCase());
+    if (!customer) continue;
+    if (order.customerId !== customer.id || order.customer !== customer.name || order.customerEmail?.toLowerCase() !== customer.contact?.toLowerCase()) changed = true;
+    order.customerId = customer.id;
+    order.customer = customer.name;
+    order.customerEmail = customer.contact?.toLowerCase();
   }
+  for (const sale of data.sales) {
+    if (sale.type !== 'Sale' || !sale.order) continue;
+    const order = data.orders.find((item) => item.id === sale.order);
+    if (!order) continue;
+    const product = data.inventory.find((item) => item.id === order.stockId);
+    if (sale.quantity === undefined && Number.isFinite(Number(order.quantity))) { sale.quantity = Number(order.quantity); changed = true; }
+    if (!sale.productId && order.stockId) { sale.productId = order.stockId; changed = true; }
+    if (!sale.productName && product?.name) { sale.productName = product.name; changed = true; }
+  }
+  return changed;
 }
 
 function addMissingDemoCustomers() {
@@ -460,12 +546,13 @@ async function initializeMongo() {
 
   const migrationId = 'native-collections-v1';
   let migration = await mongoMetadata.findOne({ _id: migrationId });
+  let normalizedRecordsChanged = false;
   if (migration?.status === 'ready') {
     await loadMongoState();
     if (!validData(data) || !Array.isArray(accounts) || !Array.isArray(activityLog)) {
       throw new Error('The PrintFlow collections in MongoDB are invalid.');
     }
-    normalizePrintFlowState();
+    normalizedRecordsChanged = normalizePrintFlowState() || normalizedRecordsChanged;
   } else {
     if (migration?.status === 'migrating') {
       ({ data, accounts, activityLog } = migration.snapshot);
@@ -487,7 +574,7 @@ async function initializeMongo() {
 
       const state = { data, accounts, activityLog };
       validatePrintFlowState(state);
-      normalizePrintFlowState();
+      normalizedRecordsChanged = normalizePrintFlowState() || normalizedRecordsChanged;
       migration = {
         _id: migrationId,
         status: 'migrating',
@@ -498,7 +585,7 @@ async function initializeMongo() {
     }
 
     validatePrintFlowState({ data, accounts, activityLog });
-    normalizePrintFlowState();
+    normalizedRecordsChanged = normalizePrintFlowState() || normalizedRecordsChanged;
     await persistDataSnapshot(structuredClone(data));
     await replaceRecords(mongoCollections.users, structuredClone(accounts));
     await persistLegacyActivityLog(activityLog);
@@ -508,14 +595,19 @@ async function initializeMongo() {
     );
   }
 
-  if (addMissingDemoCustomers()) await saveData();
+  const demoCustomersAdded = addMissingDemoCustomers();
+  const inventoryCostsUpdated = syncInventoryUnitCostsFromRates();
+  if (normalizedRecordsChanged || demoCustomersAdded || inventoryCostsUpdated) await saveData();
   console.log(`PrintFlow connected to MongoDB database "${db.databaseName}" using separate collections.`);
 }
 
 function createSession(account, res) {
   const token = crypto.randomBytes(32).toString('hex');
-  sessions.set(token, account.id);
-  res.setHeader('Set-Cookie', `printflow_session=${token}; HttpOnly; Path=/; SameSite=Strict; Max-Age=28800`);
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+  sessions.set(tokenHash, { accountId: account.id, expiresAt: Date.now() + sessionLifetimeMs });
+  saveSessions();
+  const cookieName = account.role === 'customer' ? 'printflow_customer_session' : 'printflow_admin_session';
+  res.setHeader('Set-Cookie', `${cookieName}=${token}; HttpOnly; Path=/; SameSite=Strict; Max-Age=${Math.floor(sessionLifetimeMs / 1000)}`);
   return res.json(publicAccount(account));
 }
 
@@ -526,10 +618,18 @@ function parseCookies(header = '') {
   }));
 }
 
+function requestSessionToken(req) {
+  const cookies = parseCookies(req.headers.cookie);
+  const portal = String(req.headers['x-printflow-portal'] || '').toLowerCase();
+  if (portal === 'admin') return cookies.printflow_admin_session || null;
+  if (portal === 'customer') return cookies.printflow_customer_session || null;
+  return cookies.printflow_session || cookies.printflow_admin_session || cookies.printflow_customer_session || null;
+}
+
 function requireAuth(req, res, next) {
-  const token = parseCookies(req.headers.cookie).printflow_session;
-  const accountId = token ? sessions.get(token) : null;
-  const account = accountId ? accounts.find((item) => item.id === accountId) : null;
+  const token = requestSessionToken(req);
+  const session = sessionForToken(token);
+  const account = session ? accounts.find((item) => item.id === session.accountId) : null;
   if (!account || !account.active) return res.status(401).json({ error: 'Please sign in.' });
   req.session = account;
   return next();
@@ -538,10 +638,6 @@ function requireAuth(req, res, next) {
 function requireAdmin(req, res, next) {
   if (req.session.role !== 'admin') return res.status(403).json({ error: 'Administrator access required.' });
   return next();
-}
-
-function rejectCustomerAccountChanges(req, res) {
-  return res.status(403).json({ error: 'Customer and user records are read-only for administrators.' });
 }
 
 function requireCustomer(req, res, next) {
@@ -589,7 +685,7 @@ app.post('/api/auth/register', async (req, res) => {
   const username = String(req.body.username || makeUsername(email)).trim().toLowerCase();
   if (!/^[a-z0-9._-]{3,30}$/.test(username)) return res.status(400).json({ error: 'Username must be 3–30 letters, numbers, dots, underscores, or hyphens.' });
   if (accounts.some((account) => account.username.toLowerCase() === username)) return res.status(409).json({ error: 'That username is already in use.' });
-  const account = { id: crypto.randomUUID(), email, username, phone, passwordHash: bcrypt.hashSync(password, 10), role: 'customer', name, verified: false, active: true, fontSize: 16, createdAt: new Date().toISOString() };
+  const account = { id: crypto.randomUUID(), email, username, phone, passwordHash: bcrypt.hashSync(password, 10), role: 'customer', name, active: true, createdAt: new Date().toISOString() };
   accounts.push(account);
   await saveAccounts();
 
@@ -607,16 +703,21 @@ app.post('/api/auth/register', async (req, res) => {
 });
 
 app.post('/api/auth/logout', requireAuth, (req, res) => {
-  const token = parseCookies(req.headers.cookie).printflow_session;
-  sessions.delete(token);
-  res.setHeader('Set-Cookie', 'printflow_session=; HttpOnly; Path=/; Max-Age=0');
+  const token = requestSessionToken(req);
+  if (token) sessions.delete(crypto.createHash('sha256').update(token).digest('hex'));
+  saveSessions();
+  const cookieName = req.session.role === 'customer' ? 'printflow_customer_session' : 'printflow_admin_session';
+  res.setHeader('Set-Cookie', [
+    `${cookieName}=; HttpOnly; Path=/; SameSite=Strict; Max-Age=0`,
+    'printflow_session=; HttpOnly; Path=/; SameSite=Strict; Max-Age=0',
+  ]);
   return res.json({ ok: true });
 });
 
 app.get('/api/auth/me', (req, res) => {
-  const token = parseCookies(req.headers.cookie).printflow_session;
-  const accountId = token ? sessions.get(token) : null;
-  const account = accountId ? accounts.find((item) => item.id === accountId) : null;
+  const token = requestSessionToken(req);
+  const session = sessionForToken(token);
+  const account = session ? accounts.find((item) => item.id === session.accountId) : null;
   if (!account || !account.active) return res.json(null);
   return res.json(publicAccount(account));
 });
@@ -637,19 +738,100 @@ app.post('/api/auth/password', requireAuth, async (req, res) => {
   req.session.passwordHash = bcrypt.hashSync(newPassword, 10);
   await saveAccounts();
   await logActivity(req.session, req.session, 'password.changed', ['password']);
-  for (const [token, accountId] of sessions) if (accountId === req.session.id) sessions.delete(token);
+  revokeAccountSessions(req.session.id);
   return createSession(req.session, res);
 });
 
 app.get('/api/users', requireAuth, requireAdmin, (req, res) => res.json(accounts.map(publicAccount)));
 
-app.post('/api/users', requireAuth, requireAdmin, rejectCustomerAccountChanges);
-app.put('/api/users/:id', requireAuth, requireAdmin, rejectCustomerAccountChanges);
+app.post('/api/users', requireAuth, requireAdmin, async (req, res) => {
+  const name = String(req.body.name || '').trim();
+  const email = String(req.body.email || '').trim().toLowerCase();
+  const username = String(req.body.username || makeUsername(email)).trim().toLowerCase();
+  const phone = String(req.body.phone || '').trim();
+  const role = String(req.body.role || 'customer').trim().toLowerCase();
+  const password = String(req.body.password || '');
+  const active = req.body.active === undefined ? true : req.body.active;
+  if (!name || name.length > 80 || !validEmail(email)) return res.status(400).json({ error: 'Enter a name and a valid email address.' });
+  if (!/^[a-z0-9._-]{3,30}$/.test(username)) return res.status(400).json({ error: 'Username must be 3–30 letters, numbers, dots, underscores, or hyphens.' });
+  if (phone && !validPhone(phone)) return res.status(400).json({ error: 'Enter a valid contact number.' });
+  if (!['admin', 'staff', 'customer'].includes(role)) return res.status(400).json({ error: 'Choose a valid account role.' });
+  if (typeof active !== 'boolean') return res.status(400).json({ error: 'Account status must be active or inactive.' });
+  if (Buffer.byteLength(password, 'utf8') < 8 || Buffer.byteLength(password, 'utf8') > 72) return res.status(400).json({ error: 'Choose a password between 8 and 72 bytes.' });
+  if (accounts.some((account) => account.email === email || account.username.toLowerCase() === username)) return res.status(409).json({ error: 'That email or username is already in use.' });
+
+  const account = { id: crypto.randomUUID(), name, email, username, phone, role, active, passwordHash: bcrypt.hashSync(password, 10), createdAt: new Date().toISOString() };
+  accounts.push(account);
+  if (role === 'customer') {
+    const customer = data.customers.find((item) => item.contact?.toLowerCase() === email);
+    if (customer) Object.assign(customer, { name, phone, status: active ? 'Active' : 'Inactive' });
+    else data.customers.unshift({ id: `c${crypto.randomUUID()}`, name, contact: email, phone, orders: 0, last: 'Today', status: active ? 'Active' : 'Inactive' });
+    await saveData();
+  }
+  await saveAccounts();
+  await logActivity(req.session, account, 'account.created', ['name', 'email', 'username', 'phone', 'role', 'active']);
+  return res.status(201).json(publicAccount(account));
+});
+
+app.put('/api/users/:id', requireAuth, requireAdmin, async (req, res) => {
+  const account = accounts.find((item) => item.id === req.params.id);
+  if (!account) return res.status(404).json({ error: 'Account not found.' });
+  const fields = {
+    name: String(req.body.name ?? account.name).trim(),
+    email: String(req.body.email ?? account.email).trim().toLowerCase(),
+    username: String(req.body.username ?? account.username).trim().toLowerCase(),
+    phone: String(req.body.phone ?? account.phone ?? '').trim(),
+    role: String(req.body.role ?? account.role).trim().toLowerCase(),
+    active: req.body.active === undefined ? account.active : req.body.active,
+  };
+  const password = String(req.body.password || '');
+  if (!fields.name || fields.name.length > 80 || !validEmail(fields.email)) return res.status(400).json({ error: 'Enter a name and a valid email address.' });
+  if (!/^[a-z0-9._-]{3,30}$/.test(fields.username)) return res.status(400).json({ error: 'Username must be 3–30 letters, numbers, dots, underscores, or hyphens.' });
+  if (fields.phone && !validPhone(fields.phone)) return res.status(400).json({ error: 'Enter a valid contact number.' });
+  if (!['admin', 'staff', 'customer'].includes(fields.role)) return res.status(400).json({ error: 'Choose a valid account role.' });
+  if (typeof fields.active !== 'boolean') return res.status(400).json({ error: 'Account status must be active or inactive.' });
+  if (password && (Buffer.byteLength(password, 'utf8') < 8 || Buffer.byteLength(password, 'utf8') > 72)) return res.status(400).json({ error: 'Choose a password between 8 and 72 bytes.' });
+  if (accounts.some((item) => item.id !== account.id && (item.email === fields.email || item.username.toLowerCase() === fields.username))) return res.status(409).json({ error: 'That email or username is already in use.' });
+  if (account.id === req.session.id && (fields.role !== 'admin' || !fields.active)) {
+    // Administrators may edit their own role or status.
+  } else if (account.role === 'admin' && account.active && (fields.role !== 'admin' || !fields.active) && accounts.filter((item) => item.role === 'admin' && item.active).length <= 1) {
+    return res.status(409).json({ error: 'The last active administrator cannot be deactivated or changed to another role.' });
+  }
+
+  const previousEmail = account.email;
+  const previousRole = account.role;
+  let customer = data.customers.find((item) => item.contact?.toLowerCase() === previousEmail);
+  if ((fields.role === 'customer' || previousRole === 'customer') && data.customers.some((item) => item.id !== customer?.id && item.contact?.toLowerCase() === fields.email)) {
+    return res.status(409).json({ error: 'That email address already belongs to another customer record.' });
+  }
+  const changes = Object.keys(fields).filter((key) => account[key] !== fields[key]);
+  if (password) changes.push('password');
+  Object.assign(account, fields);
+  if (password) account.passwordHash = bcrypt.hashSync(password, 10);
+  if (previousEmail !== account.email) {
+    for (const order of data.orders) if (order.customerEmail === previousEmail) order.customerEmail = account.email;
+  }
+
+  if (!customer && fields.role === 'customer') customer = data.customers.find((item) => item.contact?.toLowerCase() === fields.email);
+  if (fields.role === 'customer' || (previousRole === 'customer' && customer)) {
+    if (customer) Object.assign(customer, { name: fields.name, contact: fields.email, phone: fields.phone, status: fields.active ? 'Active' : 'Inactive' });
+    else data.customers.unshift({ id: `c${crypto.randomUUID()}`, name: fields.name, contact: fields.email, phone: fields.phone, orders: 0, last: 'Today', status: fields.active ? 'Active' : 'Inactive' });
+  }
+
+  if (changes.length) {
+    await saveData();
+    await saveAccounts();
+    if (!fields.active || password || fields.role !== previousRole) revokeAccountSessions(account.id);
+    await logActivity(req.session, account, 'account.updated', changes);
+  }
+  return res.json(publicAccount(account));
+});
 app.delete('/api/users/:id', requireAuth, requireAdmin, async (req, res) => {
   const account = accounts.find((item) => item.id === req.params.id);
   if (!account) return res.status(404).json({ error: 'Account not found.' });
-  if (account.id === req.session.id) return res.status(403).json({ error: 'You cannot delete the account currently in use.' });
-  if (account.role === 'admin' && account.active && accounts.filter((item) => item.role === 'admin' && item.active).length <= 1) {
+  if (account.id === req.session.id) {
+    // Administrators may delete their own account.
+  } else if (account.role === 'admin' && account.active && accounts.filter((item) => item.role === 'admin' && item.active).length <= 1) {
     return res.status(409).json({ error: 'The last active administrator cannot be deleted.' });
   }
 
@@ -662,7 +844,7 @@ app.delete('/api/users/:id', requireAuth, requireAdmin, async (req, res) => {
     await saveData();
   }
   await saveAccounts();
-  for (const [token, accountId] of sessions) if (accountId === account.id) sessions.delete(token);
+  revokeAccountSessions(account.id);
   await logActivity(req.session, account, 'account.deleted', ['account']);
   return res.json({ ok: true });
 });
@@ -793,6 +975,7 @@ app.post('/api/customer/requests', requireAuth, requireCustomer, receivePrintFil
     id: orderId,
     customer: req.session.name,
     customerEmail: req.session.email,
+    customerId: data.customers.find((item) => item.contact?.toLowerCase() === req.session.email.toLowerCase())?.id,
     item: `${String(req.body.paper || 'A4')} · ${rate.name}${instructions ? ` · ${instructions}` : ''} · ${quantity} pcs`,
     due: pickupDate,
     pickupTime,
@@ -823,18 +1006,17 @@ app.post('/api/customer/requests', requireAuth, requireCustomer, receivePrintFil
 const collectionFields = {
   inventory: ['name', 'category', 'stock', 'capacity', 'unit', 'unitCost'],
   customers: ['name', 'contact', 'phone', 'orders', 'status'],
-  orders: ['customer', 'item', 'due', 'status', 'amount', 'stockId', 'quantity', 'paymentMethod'],
+  orders: ['customer', 'item', 'due', 'pickupTime', 'status', 'amount', 'stockId', 'quantity', 'paymentMethod', 'paymentStatus'],
 };
 
 for (const [collection, allowed] of Object.entries(collectionFields)) {
   app.post(`/api/${collection}`, requireAuth, requireAdmin, async (req, res) => {
-    if (collection === 'customers') return rejectCustomerAccountChanges(req, res);
     const record = Object.fromEntries(allowed.map((key) => [key, req.body[key]]));
     if (collection === 'inventory') {
       record.stock = Number(record.stock);
       record.capacity = Number(record.capacity);
-      record.unitCost = Number(record.unitCost ?? 0);
-      if (!record.name?.trim() || record.stock < 0 || record.capacity <= 0 || !Number.isFinite(record.unitCost) || record.unitCost < 0) return res.status(400).json({ error: 'Enter valid product details and a non-negative unit cost.' });
+      record.unitCost = mappedInventoryUnitCost(record) ?? Number(record.unitCost);
+      if (!record.name?.trim() || record.stock < 0 || record.capacity <= 0 || !Number.isFinite(record.unitCost) || record.unitCost <= 0) return res.status(400).json({ error: 'Enter valid product details and a positive unit cost.' });
       record.id = `p${Date.now()}`;
     } else if (collection === 'customers') {
       record.orders = Number(record.orders || 0);
@@ -855,136 +1037,139 @@ for (const [collection, allowed] of Object.entries(collectionFields)) {
       if (!record.customer?.trim() || !record.item?.trim() || !Number.isFinite(record.amount) || record.amount < 0 || !Number.isInteger(record.quantity) || record.quantity < 1) return res.status(400).json({ error: 'Enter valid order details.' });
       if (!data.inventory.some((item) => item.id === record.stockId)) return res.status(400).json({ error: 'Choose a valid inventory item.' });
       const customer = data.customers.find((item) => item.name === record.customer);
-      if (customer) record.customerEmail = customer.contact.toLowerCase();
+      if (customer) {
+        record.customer = customer.name;
+        record.customerId = customer.id;
+        record.customerEmail = customer.contact?.toLowerCase();
+      }
+      else return res.status(400).json({ error: 'Customer not found.' });
     }
-    data[collection].unshift(record);
-    await saveData();
-    if (collection === 'customers') await logActivity(req.session, { id: record.id, email: record.contact }, 'customer.created', ['name', 'contact', 'phone']);
-    return res.status(201).json(record);
+    try {
+      const snapshot = structuredClone(data);
+      snapshot[collection].push(record);
+      await saveData();
+      await logActivity(req.session, record, `${collection.slice(0, -1)}.created`, Object.keys(record));
+      return res.status(201).json(record);
+    } catch (error) {
+      return res.status(500).json({ error: 'Failed to save data.' });
+    }
   });
 
   app.put(`/api/${collection}/:id`, requireAuth, requireAdmin, async (req, res) => {
-    if (collection === 'customers') return rejectCustomerAccountChanges(req, res);
-    const index = data[collection].findIndex((record) => record.id === req.params.id);
-    if (index === -1) return res.status(404).json({ error: 'Record not found.' });
-    const previousRecord = data[collection][index];
-    const record = { ...previousRecord };
-    for (const key of allowed) {
-      if (collection === 'orders' && key === 'customer') continue;
-      if (Object.prototype.hasOwnProperty.call(req.body, key)) record[key] = req.body[key];
-    }
+    const record = data[collection].find((item) => String(item.id) === req.params.id);
+    if (!record) return res.status(404).json({ error: 'Record not found.' });
+    const fields = Object.fromEntries(allowed.map((key) => [key, req.body[key] ?? record[key]]));
     if (collection === 'inventory') {
-      record.stock = Number(record.stock);
-      record.capacity = Number(record.capacity);
-      record.unitCost = Number(record.unitCost ?? 0);
-      if (record.stock < 0 || record.capacity <= 0 || !Number.isFinite(record.unitCost) || record.unitCost < 0) return res.status(400).json({ error: 'Stock cannot be negative, capacity must be positive, and unit cost cannot be negative.' });
+      fields.stock = Number(fields.stock); fields.capacity = Number(fields.capacity);
+      fields.unitCost = mappedInventoryUnitCost(fields) ?? Number(fields.unitCost);
+      if (!String(fields.name).trim() || fields.stock < 0 || fields.capacity <= 0 || !Number.isFinite(fields.unitCost) || fields.unitCost <= 0) return res.status(400).json({ error: 'Enter valid product details and a positive unit cost.' });
+    } else if (collection === 'customers') {
+      fields.name = String(fields.name).trim(); fields.contact = String(fields.contact).trim().toLowerCase(); fields.phone = String(fields.phone || '').trim();
+      if (!fields.name || !validEmail(fields.contact) || (fields.phone && !validPhone(fields.phone))) return res.status(400).json({ error: 'Enter valid customer details.' });
+      if (data.customers.some((item) => item.id !== record.id && item.contact?.toLowerCase() === fields.contact)) return res.status(409).json({ error: 'That email already belongs to another customer.' });
+      const linked = accounts.find((account) => account.role === 'customer' && account.email === record.contact);
+      if (linked && accounts.some((account) => account.id !== linked.id && account.email === fields.contact)) return res.status(409).json({ error: 'That email already belongs to another account.' });
+      if (linked) { linked.name = fields.name; linked.email = fields.contact; linked.phone = fields.phone; }
+      for (const order of data.orders) if (order.customerId === record.id || order.customer === record.name) { order.customer = fields.name; if (order.customerEmail === record.contact) order.customerEmail = fields.contact; order.customerId = record.id; }
+    } else {
+      fields.amount = Number(fields.amount); fields.quantity = Number(fields.quantity);
+      if (!String(fields.customer).trim() || !String(fields.item).trim() || !Number.isFinite(fields.amount) || fields.amount < 0 || !Number.isInteger(fields.quantity) || fields.quantity < 0) return res.status(400).json({ error: 'Enter valid order details.' });
+      if (!data.inventory.some((item) => item.id === fields.stockId)) return res.status(400).json({ error: 'Choose a valid inventory item.' });
+      if (!['Pending', 'Printing', 'Completed', 'Cancelled'].includes(req.body.status ?? record.status)) return res.status(400).json({ error: 'Invalid order status.' });
+      fields.status = req.body.status ?? record.status;
+      fields.paymentMethod = req.body.paymentMethod ?? record.paymentMethod;
+      if (req.body.paymentStatus !== undefined) fields.paymentStatus = req.body.paymentStatus;
+      if (!['Cash', 'GCash'].includes(fields.paymentMethod)) return res.status(400).json({ error: 'Choose a valid payment method.' });
+      if (!['Paid', 'Unpaid'].includes(fields.paymentStatus || 'Unpaid')) return res.status(400).json({ error: 'Choose a valid payment status.' });
+      const customer = data.customers.find((item) => item.name === fields.customer);
+      if (!customer) return res.status(400).json({ error: 'Customer not found.' });
+      fields.customer = customer.name;
+      fields.customerId = customer.id;
+      fields.customerEmail = customer.contact?.toLowerCase();
     }
-    if (collection === 'customers') {
-      record.orders = Number(record.orders || 0);
-      record.contact = String(record.contact || '').trim().toLowerCase();
-      record.phone = String(record.phone || '').trim();
-      if (!record.name?.trim() || !validEmail(record.contact)) return res.status(400).json({ error: 'Enter customer name and a valid email address.' });
-      if (record.phone && !validPhone(record.phone)) return res.status(400).json({ error: 'Enter a valid contact number.' });
-      if (data.customers.some((item, itemIndex) => itemIndex !== index && item.contact?.toLowerCase() === record.contact)) return res.status(409).json({ error: 'That email address already belongs to another customer.' });
-    }
-    const linkedAccount = collection === 'customers'
-      ? accounts.find((account) => account.role === 'customer' && account.email === previousRecord.contact?.toLowerCase())
-      : null;
-    if (linkedAccount && record.contact !== previousRecord.contact?.toLowerCase() && accounts.some((account) => account.id !== linkedAccount.id && account.email === record.contact)) {
-      return res.status(409).json({ error: 'That email address is already used by another account.' });
-    }
-    if (collection === 'orders') {
-      record.amount = Number(record.amount);
-      record.quantity = Number(record.quantity);
-      record.status = previousRecord.status;
-      if (record.paymentMethod !== 'Cash' && record.paymentMethod !== 'GCash') return res.status(400).json({ error: 'Choose Cash or GCash as the payment method.' });
-      record.paymentStatus = previousRecord.paymentStatus || 'Unpaid';
-      if (!Number.isFinite(record.amount) || record.amount < 0 || !Number.isInteger(record.quantity) || record.quantity < 1) return res.status(400).json({ error: 'Enter a valid order amount and quantity.' });
-      if (!data.inventory.some((item) => item.id === record.stockId)) return res.status(400).json({ error: 'Choose a valid inventory item.' });
-      if (!record.customer?.trim() || !record.item?.trim()) return res.status(400).json({ error: 'Enter a customer and print item.' });
-      record.customer = previousRecord.customer;
-      record.customerEmail = previousRecord.customerEmail;
-    }
-    data[collection][index] = record;
+    const changed = Object.keys(fields).filter((key) => record[key] !== fields[key]);
+    Object.assign(record, fields);
+    if (collection === 'inventory') syncInventoryUnitCostsFromRates();
+    if (collection === 'customers') { await saveAccounts(); }
     await saveData();
-    if (collection === 'customers') {
-      const changes = ['name', 'contact', 'phone', 'status'].filter((key) => previousRecord[key] !== record[key]);
-      if (linkedAccount) await updateAccount(linkedAccount, { name: record.name, email: record.contact, phone: record.phone }, req.session, 'account.updated');
-      await logActivity(req.session, { id: record.id, email: record.contact }, 'customer.updated', changes);
-    }
+    await logActivity(req.session, record, `${collection.slice(0, -1)}.updated`, changed);
     return res.json(record);
   });
 
   app.delete(`/api/${collection}/:id`, requireAuth, requireAdmin, async (req, res) => {
-    const record = data[collection].find((item) => item.id === req.params.id);
+    const record = data[collection].find((item) => String(item.id) === req.params.id);
     if (!record) return res.status(404).json({ error: 'Record not found.' });
+    data[collection] = data[collection].filter((item) => item !== record);
     if (collection === 'customers') {
-      const customerEmail = record.contact?.trim().toLowerCase();
-      const customerName = record.name?.trim().toLowerCase();
-      const hasOrders = Number(record.orders) > 0 || data.orders.some((order) => {
-        const orderEmail = order.customerEmail?.trim().toLowerCase();
-        if (orderEmail) return orderEmail === customerEmail;
-        return order.customer?.trim().toLowerCase() === customerName;
-      });
-      if (record.status !== 'Inactive' || hasOrders) {
-        return res.status(409).json({ error: 'Only inactive customers with no orders can be deleted.' });
-      }
-      const linkedAccount = accounts.find((account) => account.role === 'customer' && account.email === record.contact?.toLowerCase());
-      data.customers = data.customers.filter((item) => item.id !== record.id);
-      if (linkedAccount) {
-        accounts = accounts.filter((account) => account.id !== linkedAccount.id);
-        for (const [token, accountId] of sessions) if (accountId === linkedAccount.id) sessions.delete(token);
-      }
-      await saveData();
-      if (linkedAccount) await saveAccounts();
-      await logActivity(req.session, { id: record.id, email: record.contact }, 'customer.deleted', ['name', 'contact', 'phone']);
-      return res.json({ ok: true });
-    }
-    if (collection === 'orders' && /^[a-f0-9]{32}$/.test(record.fileId || '')) {
-      const filePath = path.join(uploadDirectory, record.fileId);
-      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-    }
-    const before = data[collection].length;
-    data[collection] = data[collection].filter((record) => record.id !== req.params.id);
-    if (data[collection].length === before) return res.status(404).json({ error: 'Record not found.' });
-    if (collection === 'orders') {
-      for (const sale of data.sales) {
-        if (sale.order === req.params.id) sale.order = null;
-      }
+      accounts = accounts.filter((account) => !(account.role === 'customer' && account.email === record.contact));
+      for (const order of data.orders) if (order.customerId === record.id) delete order.customerId;
+      await saveAccounts();
     }
     await saveData();
+    await logActivity(req.session, record, `${collection.slice(0, -1)}.deleted`, ['record']);
     return res.json({ ok: true });
   });
 }
 
-app.get('/api/orders/:id/file', requireAuth, requireOrderManager, (req, res) => {
-  const order = data.orders.find((item) => item.id === req.params.id);
-  if (!order?.fileId || !/^[a-f0-9]{32}$/.test(order.fileId)) return res.status(404).json({ error: 'Print file not found.' });
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  return res.download(path.join(uploadDirectory, order.fileId), order.fileName, (error) => {
-    if (error && !res.headersSent) {
-      res.status(error.code === 'ENOENT' ? 404 : 500).json({ error: error.code === 'ENOENT' ? 'Print file not found.' : 'Could not download the print file.' });
+app.put('/api/settings', requireAuth, requireAdmin, async (req, res) => {
+  if (Array.isArray(req.body.rates)) {
+    if (req.body.rates.length !== data.rates.length) return res.status(400).json({ error: 'Keep the existing pricing matrix services.' });
+    const nextRates = [];
+    for (const current of data.rates) {
+      const submitted = req.body.rates.find((item) => item.name === current.name);
+      const price = Number(submitted?.price);
+      if (!submitted || !Number.isFinite(price) || price <= 0) return res.status(400).json({ error: `Enter a positive price for ${current.name}.` });
+      nextRates.push({ ...current, price });
     }
-  });
+    const changed = nextRates.filter((rate, index) => rate.price !== data.rates[index].price).map((rate) => rate.name);
+    data.rates = nextRates;
+    const costsChanged = syncInventoryUnitCostsFromRates();
+    await saveData();
+    if (changed.length || costsChanged) await logActivity(req.session, { id: 'pricing-matrix', email: req.session.email }, 'rates.updated', changed);
+    return res.json({ rates: data.rates });
+  }
+
+  const fields = ['businessName', 'owner', 'currency', 'timezone'];
+  const updated = {};
+  for (const field of fields) {
+    const value = String(req.body[field] ?? data.settings[field] ?? '').trim();
+    if (!value || value.length > 120) return res.status(400).json({ error: `Enter a valid ${field}.` });
+    updated[field] = value;
+  }
+  const changed = fields.filter((field) => updated[field] !== data.settings[field]);
+  data.settings = { ...data.settings, ...updated };
+  await saveData();
+  if (changed.length) await logActivity(req.session, { id: 'settings', email: req.session.email }, 'settings.updated', changed);
+  return res.json(data.settings);
+});
+
+app.put('/api/orders/:id/status', requireAuth, requireOrderManager, async (req, res) => {
+  const order = data.orders.find((item) => item.id === req.params.id);
+  if (!order) return res.status(404).json({ error: 'Order not found.' });
+  const status = String(req.body.status || '').trim();
+  if (!['Pending', 'Printing', 'Completed', 'Cancelled'].includes(status)) {
+    return res.status(400).json({ error: 'Invalid order status.' });
+  }
+  order.status = status;
+  if (status === 'Completed' && !order.completedAt) {
+    order.completedAt = new Date().toISOString();
+  }
+  await saveData();
+  await logActivity(req.session, order, 'order.updated', ['status']);
+  return res.json(order);
 });
 
 app.post('/api/orders/:id/advance', requireAuth, requireOrderManager, async (req, res) => {
   const order = data.orders.find((item) => item.id === req.params.id);
   if (!order) return res.status(404).json({ error: 'Order not found.' });
-  if (order.status === 'Pending') {
-    order.status = 'Printing';
-  } else if (order.status === 'Printing') {
-    if (!Number.isFinite(Number(order.amount)) || Number(order.amount) <= 0) return res.status(409).json({ error: 'Set a positive order total before completing this order.' });
-    const material = data.inventory.find((item) => item.id === order.stockId);
-    if (!material || material.stock < Number(order.quantity || 0)) return res.status(400).json({ error: 'Not enough material to complete this order.' });
-    material.stock -= Number(order.quantity || 0);
+  if (order.status === 'Pending') order.status = 'Printing';
+  else if (order.status === 'Printing') {
+    if (!Number.isFinite(Number(order.amount)) || Number(order.amount) <= 0) return res.status(409).json({ error: 'Set a positive order total before completion.' });
     order.status = 'Completed';
-    order.completedAt = dateKey(0);
-    data.sales.unshift({ id: `s${Date.now()}`, name: order.item, date: dateKey(0), amount: order.amount, type: 'Sale', order: order.id });
-  } else {
-    return res.status(409).json({ error: 'This order is already completed.' });
-  }
+    order.completedAt = order.completedAt || new Date().toISOString();
+  } else return res.status(409).json({ error: `An order with ${order.status} status cannot be advanced.` });
   await saveData();
+  await logActivity(req.session, order, 'order.updated', ['status']);
   return res.json(order);
 });
 
@@ -992,75 +1177,173 @@ app.post('/api/orders/:id/payment', requireAuth, requireAdmin, async (req, res) 
   const order = data.orders.find((item) => item.id === req.params.id);
   if (!order) return res.status(404).json({ error: 'Order not found.' });
   if (order.paymentStatus === 'Paid') return res.status(409).json({ error: 'Payment has already been recorded.' });
+  if (!Number.isFinite(Number(order.amount)) || Number(order.amount) <= 0) return res.status(409).json({ error: 'Set a positive order total before recording payment.' });
+  const now = new Date();
   order.paymentStatus = 'Paid';
-  order.paidAt = dateKey(0);
+  order.paidAt = now.toISOString();
+  const product = data.inventory.find((item) => item.id === order.stockId);
+  const saleDetails = { name: order.item, productId: order.stockId, productName: product?.name || '', quantity: Number(order.quantity || 1), date: now.toISOString().slice(0, 10), amount: Number(order.amount), type: 'Sale' };
+  const sale = data.sales.find((item) => item.order === order.id);
+  if (sale) Object.assign(sale, saleDetails);
+  else data.sales.unshift({ id: `sale-${order.id}`, ...saleDetails, order: order.id });
   await saveData();
-  await logActivity(req.session, { id: order.id, email: order.customerEmail || order.customer }, 'order.payment_recorded', ['paymentStatus']);
+  await logActivity(req.session, order, 'payment.recorded', ['paymentStatus', 'paidAt']);
   return res.json(order);
 });
 
-app.post('/api/waste', requireAuth, requireAdmin, async (req, res) => {
-  const quantity = Number(req.body.amount);
-  const material = data.inventory.find((item) => item.id === req.body.stockId);
-  if (!material || !Number.isFinite(quantity) || quantity <= 0) return res.status(400).json({ error: 'Enter a valid waste quantity.' });
-  if (material.stock < quantity) return res.status(400).json({ error: 'Not enough stock to record this waste.' });
-  material.stock -= quantity;
-  data.sales.unshift({ id: `s${Date.now()}`, name: req.body.name?.trim() || material.name, date: dateKey(0), amount: quantity, type: 'Waste', order: '—' });
-  await saveData();
-  return res.status(201).json({ ok: true });
-});
-
-app.put('/api/settings', requireAuth, requireAdmin, async (req, res) => {
-  const updates = {};
-  if (Object.prototype.hasOwnProperty.call(req.body, 'businessName')) {
-    updates.businessName = String(req.body.businessName).trim();
-    if (!updates.businessName || updates.businessName.length > 80) return res.status(400).json({ error: 'Business name must be between 1 and 80 characters.' });
+app.get('/api/reports/sales', requireAuth, requireAdmin, (req, res) => {
+  const { from, to } = req.query;
+  const fromDate = new Date(from);
+  const toDate = new Date(to);
+  if (Number.isNaN(fromDate.getTime()) || Number.isNaN(toDate.getTime())) {
+    return res.status(400).json({ error: 'Invalid date range.' });
   }
-  if (Object.prototype.hasOwnProperty.call(req.body, 'owner')) {
-    updates.owner = String(req.body.owner).trim();
-    if (!updates.owner || updates.owner.length > 80) return res.status(400).json({ error: 'Owner name must be between 1 and 80 characters.' });
+  const filteredSales = data.sales.filter((sale) => {
+    const date = new Date(sale.date);
+    return date >= fromDate && date <= toDate;
+  });
+  const totalAmount = filteredSales.reduce((sum, sale) => sum + (sale.amount || 0), 0);
+  return res.json({ sales: filteredSales, totalAmount });
+});
+
+app.get('/api/reports/orders', requireAuth, requireAdmin, (req, res) => {
+  const { from, to } = req.query;
+  const fromDate = new Date(from);
+  const toDate = new Date(to);
+  if (Number.isNaN(fromDate.getTime()) || Number.isNaN(toDate.getTime())) {
+    return res.status(400).json({ error: 'Invalid date range.' });
   }
-  data.settings = { ...data.settings, ...updates };
-  if (Array.isArray(req.body.rates)) data.rates = req.body.rates.map((rate) => ({ name: String(rate.name), price: Number(rate.price) })).filter((rate) => Number.isFinite(rate.price) && rate.price >= 0);
-  await saveData();
-  return res.json(data);
+  const filteredOrders = data.orders.filter((order) => {
+    const date = new Date(order.due);
+    return date >= fromDate && date <= toDate;
+  });
+  const totalAmount = filteredOrders.reduce((sum, order) => sum + (order.amount || 0), 0);
+  return res.json({ orders: filteredOrders, totalAmount });
 });
 
-app.get('/api/backup', requireAuth, requireAdmin, (req, res) => {
-  res.setHeader('Content-Disposition', 'attachment; filename="printflow-backup.json"');
-  res.json(data);
+app.get('/api/reports/customers', requireAuth, requireAdmin, (req, res) => {
+  const { from, to } = req.query;
+  const fromDate = new Date(from);
+  const toDate = new Date(to);
+  if (Number.isNaN(fromDate.getTime()) || Number.isNaN(toDate.getTime())) {
+    return res.status(400).json({ error: 'Invalid date range.' });
+  }
+  const filteredCustomers = data.customers.filter((customer) => {
+    const date = new Date(customer.createdAt);
+    return date >= fromDate && date <= toDate;
+  });
+  return res.json({ customers: filteredCustomers });
 });
 
-app.post('/api/backup/import', requireAuth, requireAdmin, async (req, res) => {
-  if (!validData(req.body)) return res.status(400).json({ error: 'This is not a valid PrintFlow backup.' });
-  data = { ...req.body, customers: data.customers };
-  ensureInventoryUnitCosts(data);
-  await saveData();
+app.get('/api/reports/inventory', requireAuth, requireAdmin, (req, res) => {
+  const { lowStock } = req.query;
+  const threshold = Number(lowStock) || 0;
+  const filteredInventory = data.inventory.filter((item) => item.stock <= threshold);
+  return res.json({ inventory: filteredInventory });
+});
+
+app.get('/api/reports/activity', requireAuth, requireAdmin, (req, res) => {
+  const { from, to } = req.query;
+  const fromDate = new Date(from);
+  const toDate = new Date(to);
+  if (Number.isNaN(fromDate.getTime()) || Number.isNaN(toDate.getTime())) {
+    return res.status(400).json({ error: 'Invalid date range.' });
+  }
+  const filteredActivity = activityLog.filter((entry) => {
+    const date = new Date(entry.at);
+    return date >= fromDate && date <= toDate;
+  });
+  return res.json({ activity: filteredActivity });
+});
+
+app.get('/api/exports/data', requireAuth, requireAdmin, (req, res) => {
+  const json = JSON.stringify({ data, accounts, activityLog }, null, 2);
+  const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const fileName = `printflow-data-${timestamp}.json`;
+  const filePath = path.join(uploadDirectory, fileName);
+  fs.writeFileSync(filePath, json);
+  return res.download(filePath, (err) => {
+    if (err) {
+      console.error('Error sending file:', err);
+      return res.status(500).json({ error: 'Failed to export data.' });
+    }
+    fs.unlinkSync(filePath);
+  });
+});
+
+app.post('/api/import/data', requireAuth, requireAdmin, express.json({ limit: '10mb' }), async (req, res) => {
+  const { data: importedData, accounts: importedAccounts, activityLog: importedActivityLog } = req.body;
+  if (!validData(importedData)) return res.status(400).json({ error: 'Invalid data format.' });
+  if (!Array.isArray(importedAccounts) || importedAccounts.some((account) => !account.email || !account.passwordHash || !account.role || !account.name)) {
+    return res.status(400).json({ error: 'Invalid account data format.' });
+  }
+  if (!Array.isArray(importedActivityLog)) return res.status(400).json({ error: 'Invalid activity log data format.' });
+
+  const existingCounts = await Promise.all(
+    Object.values(mongoCollections).map((collection) => collection.countDocuments()),
+  );
+  if (existingCounts.some((count) => count > 0)) {
+    return res.status(409).json({ error: 'Cannot import data into non-empty collections.' });
+  }
+
+  await Promise.all([
+    replaceRecords(mongoCollections.orders, importedData.orders),
+    replaceRecords(mongoCollections.inventory, importedData.inventory),
+    replaceRecords(mongoCollections.customers, importedData.customers),
+    replaceRecords(mongoCollections.sales, importedData.sales, (sale) => sale.id),
+    replaceRecords(mongoCollections.rates, importedData.rates, (rate) => rate.name),
+    mongoCollections.settings.replaceOne(
+      { _id: 'business' },
+      { ...importedData.settings, _id: 'business' },
+      { upsert: true },
+    ),
+    replaceRecords(mongoCollections.users, importedAccounts),
+    queueMongoWrite(() => mongoCollections.activity_logs.bulkWrite(
+      importedActivityLog.map((entry) => ({
+        insertOne: {
+          document: {
+            _id: entry.id,
+            actor: entry.actor,
+            target: entry.target,
+            action: entry.action,
+            changedFields: entry.changes,
+            createdAt: new Date(entry.at),
+          },
+        },
+      })),
+    )),
+  ]);
+  data = structuredClone(importedData);
+  accounts = structuredClone(importedAccounts);
+  activityLog = structuredClone(importedActivityLog);
   return res.json({ ok: true });
 });
 
-app.use(express.static(path.join(root, 'dist')));
-app.use((req, res) => {
-  if (req.path.startsWith('/api/')) return res.status(404).json({ error: 'Endpoint not found.' });
-  return res.sendFile(path.join(root, 'dist', 'index.html'));
+app.use((err, req, res, next) => {
+  console.error(err);
+  res.status(500).json({ error: 'Internal server error.' });
 });
 
-app.use((error, req, res, next) => {
-  if (res.headersSent) return next(error);
-  console.error('PrintFlow request failed.', error);
-  const message = ['ENOENT', 'EACCES'].includes(error.code)
-    ? 'PrintFlow could not access file storage. Please try again or contact the shop.'
-    : 'PrintFlow could not complete the request. Please try again.';
-  return res.status(500).json({ error: message });
-});
-
-if (process.env.NODE_ENV !== 'test') {
-  initializeMongo()
-    .then(() => app.listen(port, () => console.log(`PrintFlow server running on http://localhost:${port}`)))
-    .catch((error) => {
-      console.error('Could not start PrintFlow because MongoDB could not be initialized.', error);
-      process.exitCode = 1;
-    });
+async function startServer() {
+  if (process.env.NODE_ENV !== 'test') await initializeMongo();
+  app.listen(port, () => {
+    console.log(`PrintFlow API server running at http://localhost:${port}`);
+    if (process.env.NODE_ENV !== 'production') {
+      console.log('Data directory:', dataDirectory);
+      console.log('Accounts file:', accountsFile);
+      console.log('Uploads directory:', uploadDirectory);
+      console.log('Audit file:', auditFile);
+      console.log('Sessions file:', sessionsFile);
+    }
+    if (mongoUri.startsWith('mongodb://')) {
+      console.log('MongoDB URI:', mongoUri);
+    } else {
+      console.log('MongoDB URI: [PROTECTED]');
+    }
+  });
 }
 
-export { app, data, seed, saveData };
+startServer().catch((error) => {
+  console.error('PrintFlow could not start:', error.message);
+  process.exitCode = 1;
+});

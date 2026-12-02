@@ -339,11 +339,11 @@ test('profiles validate and update account details, passwords, and audit history
   const updated = await request('/api/auth/profile', {
     method: 'PUT',
     headers: { Cookie: cookie },
-    body: JSON.stringify({ name: 'Updated Profile', email: 'updated.profile@example.com', username: 'updated.profile', phone: '+639171234567', fontSize: 20 }),
+    body: JSON.stringify({ name: 'Updated Profile', email: 'updated.profile@example.com', username: 'updated.profile', phone: '+639171234567' }),
   });
   assert.equal(updated.response.status, 200);
-  assert.equal(updated.body.fontSize, 20);
-  assert.equal(updated.body.verified, false);
+  assert.equal(updated.body.verified, undefined);
+  assert.equal(updated.body.fontSize, undefined);
 
   const invalidPassword = await request('/api/auth/password', {
     method: 'POST',
@@ -453,7 +453,7 @@ test('administrator cannot create or edit user accounts; staff cannot use admin 
   const updated = await request(`/api/users/${testCustomer.id}`, {
     method: 'PUT',
     headers: { Cookie: adminCookie },
-    body: JSON.stringify({ name: 'Changed by admin', active: false, verified: true }),
+    body: JSON.stringify({ name: 'Changed by admin', active: false }),
   });
   assert.equal(updated.response.status, 403);
 
@@ -539,7 +539,7 @@ test('customer deletion is blocked unless the customer is inactive and has no or
   for (const customer of [activeCustomer, inactiveCustomerWithOrders, activeCustomerWithoutOrders]) {
     const deleted = await request(`/api/customers/${customer.id}`, {
       method: 'DELETE',
-      headers: { Cookie: adminCookie },
+      headers: { adminCookie },
     });
     assert.equal(deleted.response.status, 409);
     assert.match(deleted.body.error, /Only inactive customers with no orders/);
@@ -587,7 +587,7 @@ test('administrator can delete staff accounts and revokes their sessions', async
 
   const deleted = await request('/api/users/test-staff', {
     method: 'DELETE',
-    headers: { Cookie: adminCookie },
+    headers: { adminCookie },
   });
   assert.equal(deleted.response.status, 200);
   const users = await request('/api/users', { headers: { Cookie: adminCookie } });

@@ -15,8 +15,22 @@ const NAV = [
 ];
 const NAV_ICONS = { dashboard: '▦', orders: '≡', schedule: '□', inventory: '▤', customers: '♙', activity: '◷', profile: '⚿', settings: '⚙' };
 
+const INVENTORY_RATE_BY_NAME = {
+  'a4 paper': 'Black & White Printing',
+  'bond paper': 'Photocopy',
+  'ink cartridge': 'Color Printing',
+  'photo paper': 'Photo Printing',
+  'glossy paper': 'Photo Printing',
+  'vinyl sticker': 'Paper Cutting',
+};
+
+function inventoryRateName(name) {
+  return INVENTORY_RATE_BY_NAME[String(name || '').trim().toLowerCase()] || '';
+}
+
 async function api(path, options = {}) {
-  const headers = { ...options.headers };
+  const portal = window.location.pathname.toLowerCase().startsWith('/user') ? 'customer' : 'admin';
+  const headers = { ...options.headers, 'X-PrintFlow-Portal': portal };
   if (options.body instanceof FormData) {
     delete headers['Content-Type'];
   } else if (!headers['Content-Type']) {
@@ -24,6 +38,7 @@ async function api(path, options = {}) {
   }
   const response = await fetch(path, {
     ...options,
+    credentials: 'same-origin',
     headers,
   });
   const body = await response.json().catch(() => ({}));
@@ -475,7 +490,7 @@ function AdminPortal({ session, onLogout, onSessionChange, darkMode, onToggleDar
           {page === 'orders' && <Orders data={data} mutate={mutate} notify={notify} openModal={setModal} />}
           {page === 'schedule' && <PickupSchedule data={data} setPage={setPage} />}
           {page === 'inventory' && <Inventory data={data} mutate={mutate} openModal={setModal} notify={notify} />}
-          {page === 'customers' && <Customers data={data} mutate={mutate} notify={notify} />}
+          {page === 'customers' && <Customers data={data} mutate={mutate} notify={notify} openModal={setModal} />}
           {page === 'activity' && <ActivityLog mutate={mutate} notify={notify} />}
           {page === 'profile' && <ProfileSettings session={session} onSessionChange={onSessionChange} notify={notify} />}
           {page === 'settings' && <Settings data={data} mutate={mutate} notify={notify} />}
@@ -615,7 +630,7 @@ function Dashboard({ data, setPage, openModal, session }) {
         </div>
       </div>
       {low.length > 0 && <div className="notice">⚠ {low.length} inventory item{low.length === 1 ? ' needs' : 's need'} attention: {low.map((item) => item.name).join(', ')}</div>}
-      <SalesDashboard data={data} openModal={openModal} />
+      <SalesDashboard data={data} />
       <div className="grid-main">
         <div className="stack">
           <Card title="Active Print Queue" subtitle="Keep track of orders on the production floor" link="View all orders" onLink={() => setPage('orders')}>
@@ -651,8 +666,8 @@ function Card({ title, subtitle, link, onLink, children }) {
   );
 }
 
-function Table({ headers, children }) {
-  return <div className="table-wrap"><table><thead><tr>{headers.map((header) => <th key={header}>{header}</th>)}</tr></thead><tbody>{children}</tbody></table></div>;
+function Table({ headers, children, className = '' }) {
+  return <div className={`table-wrap ${className}`.trim()}><table><thead><tr>{headers.map((header) => <th key={header}>{header}</th>)}</tr></thead><tbody>{children}</tbody></table></div>;
 }
 
 function SearchToolbar({ value, onChange, count, label = 'records', children }) {
@@ -707,6 +722,7 @@ function Orders({ data, mutate, notify, openModal }) {
               <td>
                 <div className="row-action order-actions">
                   <button className="order-action-btn view" type="button" aria-label={`View ${order.id}`} onClick={() => setViewOrder(order)}>View</button>
+                  <button className="order-action-btn" type="button" aria-label={`Edit ${order.id}`} onClick={() => openModal({ kind: 'order', record: order })}>Edit</button>
                   <button className="order-action-btn advance" type="button" aria-label={order.status === 'Completed' ? `Printed ${order.id}` : `Print ${order.id}`} disabled={order.status === 'Completed'} onClick={() => advance(order)}>{order.status === 'Completed' ? 'Printed' : 'Print'}</button>
                   <button className="order-action-btn payment" type="button" aria-label={order.paymentStatus === 'Paid' ? `Paid ${order.id}` : `Record payment for ${order.id}`} disabled={order.paymentStatus === 'Paid'} onClick={() => markPaid(order)}>{order.paymentStatus === 'Paid' ? 'Paid' : 'Pay'}</button>
                   <button className="order-action-btn delete" type="button" aria-label={`Delete ${order.id}`} onClick={() => remove(order)}>Delete</button>
@@ -812,13 +828,13 @@ function Inventory({ data, mutate, openModal, notify }) {
   }
   return (
     <>
-      <ModuleHeader title="Products" description="Manage product details, stock levels, and purchase cost per unit." action="Add product" onAction={() => openModal({ kind: 'product' })} />
+      <ModuleHeader title="Products" description="Manage stock and unit costs linked to the Pricing Matrix." action="Add product" onAction={() => openModal({ kind: 'product' })} />
       {rows.some((item) => inventoryStatus(item) !== 'In Stock') && <div className="notice">⚠ Low stock: {rows.filter((item) => inventoryStatus(item) !== 'In Stock').map((item) => `${item.name} (${inventoryStatus(item)})`).join(' · ')}</div>}
       <section className="card module-card">
-        <div className="card-head"><div><h2 className="card-title">Inventory overview</h2><div className="card-sub">Catalog, quantity, and per-unit purchase cost</div></div></div>
+        <div className="card-head"><div><h2 className="card-title">Inventory overview</h2><div className="card-sub">Catalog, quantity, and mapped service rates</div></div></div>
         <SearchToolbar value={search} onChange={setSearch} count={rows.length} label="products" />
-        <Table headers={['Item', 'Category', 'Stock', 'Unit cost', 'Status', 'Actions']}>
-          {rows.map((item) => <tr key={item.id}><td><div className="product-item"><span className="product-marker" aria-hidden="true">{item.name.slice(0, 1).toUpperCase()}</span><strong>{item.name}</strong></div></td><td>{item.category}</td><td>{item.stock} {item.unit}</td><td>{Number(item.unitCost) > 0 ? money(item.unitCost) : 'Not set'}</td><td><Badge value={inventoryStatus(item)} /></td><td><div className="product-actions"><button className="product-action" type="button" aria-label={`View ${item.name}`} onClick={() => setViewItem(item)}>View</button><button className="product-action" type="button" aria-label={`Edit ${item.name}`} onClick={() => openModal({ kind: 'product', record: item })}>Edit</button><button className="product-action delete" type="button" aria-label={`Delete ${item.name}`} onClick={() => remove(item)}>Delete</button></div></td></tr>)}
+        <Table headers={['Item', 'Category', 'Stock', 'Unit cost', 'Cost basis', 'Status', 'Actions']}>
+          {rows.map((item) => <tr key={item.id}><td><div className="product-item"><span className="product-marker" aria-hidden="true">{item.name.slice(0, 1).toUpperCase()}</span><strong>{item.name}</strong></div></td><td>{item.category}</td><td>{item.stock} {item.unit}</td><td>{Number(item.unitCost) > 0 ? money(item.unitCost) : 'Not set'}</td><td>{inventoryRateName(item.name) || 'Manual'}</td><td><Badge value={inventoryStatus(item)} /></td><td><div className="product-actions"><button className="product-action" type="button" aria-label={`View ${item.name}`} onClick={() => setViewItem(item)}>View</button><button className="product-action" type="button" aria-label={`Edit ${item.name}`} onClick={() => openModal({ kind: 'product', record: item })}>Edit</button><button className="product-action delete" type="button" aria-label={`Delete ${item.name}`} onClick={() => remove(item)}>Delete</button></div></td></tr>)}
         </Table>
       </section>
       {viewItem && <RecordDetailsModal title={viewItem.name} record={viewItem} onClose={() => setViewItem(null)} />}
@@ -826,30 +842,24 @@ function Inventory({ data, mutate, openModal, notify }) {
   );
 }
 
-function Customers({ data, mutate, notify }) {
+function Customers({ data, mutate, notify, openModal }) {
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
   const [viewCustomer, setViewCustomer] = useState(null);
   const [error, setError] = useState('');
   const [busyCustomerId, setBusyCustomerId] = useState('');
-  const rows = data.customers.filter((customer) => (!status || customer.status === status) && JSON.stringify(customer).toLowerCase().includes(search.toLowerCase()));
-
-  function hasOrders(customer) {
-    const email = customer.contact?.trim().toLowerCase();
-    const name = customer.name?.trim().toLowerCase();
-    return Number(customer.orders) > 0 || data.orders.some((order) => {
-      const orderEmail = order.customerEmail?.trim().toLowerCase();
-      if (orderEmail) return orderEmail === email;
-      return order.customer?.trim().toLowerCase() === name;
-    });
-  }
+  const customersWithOrderCounts = data.customers.map((customer) => ({
+    ...customer,
+    orders: data.orders.filter((order) => {
+      if (order.customerId) return order.customerId === customer.id;
+      if (order.customerEmail) return order.customerEmail.toLowerCase() === customer.contact?.toLowerCase();
+      return order.customer?.toLowerCase() === customer.name?.toLowerCase();
+    }).length,
+  }));
+  const rows = customersWithOrderCounts.filter((customer) => (!status || customer.status === status) && JSON.stringify(customer).toLowerCase().includes(search.toLowerCase()));
 
   async function remove(customer) {
-    if (customer.status !== 'Inactive' || hasOrders(customer)) {
-      setError('Only inactive customers with no orders can be deleted.');
-      return;
-    }
-    if (!window.confirm(`Delete ${customer.name} and their linked account? This cannot be undone.`)) return;
+    if (!window.confirm(`Delete ${customer.name} and their linked account? Existing orders will remain in order history. This cannot be undone.`)) return;
     setBusyCustomerId(customer.id);
     setError('');
     try {
@@ -867,14 +877,13 @@ function Customers({ data, mutate, notify }) {
 
   return (
     <>
-      <ModuleHeader title="Customers" description="View customer records. Delete is available only for inactive customers with no orders." />
+      <ModuleHeader title="Customers" description="Create, edit, or delete customer records and linked accounts." action="Add customer" onAction={() => openModal({ kind: 'customer' })} />
       {error && <p className="login-error" role="alert">{error}</p>}
       <section className="card module-card">
         <SearchToolbar value={search} onChange={setSearch} count={rows.length} label="customers"><select className="filter-select" aria-label="Filter customers" value={status} onChange={(event) => setStatus(event.target.value)}><option value="">All customers</option><option>Active</option><option>Inactive</option></select></SearchToolbar>
-        <Table headers={['Customer name', 'Contact information', 'Orders', 'Last activity', 'Status', 'Actions']}>
+        <Table className="customer-table-wrap" headers={['Customer name', 'Contact information', 'Orders', 'Last activity', 'Status', 'Actions']}>
           {rows.map((customer) => {
-            const canDelete = customer.status === 'Inactive' && !hasOrders(customer);
-            return <tr key={customer.id}><td><strong>{customer.name}</strong></td><td>{customer.contact}<br /><span>{customer.phone}</span></td><td>{customer.orders}</td><td>{customer.last}</td><td><Badge value={customer.status} /></td><td><div className="product-actions"><button className="product-action" type="button" aria-label={`View ${customer.name}`} onClick={() => setViewCustomer(customer)}>View</button><button className="product-action delete" type="button" aria-label={`Delete ${customer.name}`} title={canDelete ? undefined : 'Only inactive customers with no orders can be deleted.'} disabled={!canDelete || busyCustomerId === customer.id} onClick={() => remove(customer)}>Delete</button></div></td></tr>;
+            return <tr key={customer.id}><td data-label="Customer name"><strong>{customer.name}</strong></td><td data-label="Contact information">{customer.contact}<br /><span>{customer.phone}</span></td><td data-label="Orders">{customer.orders}</td><td data-label="Last activity">{customer.last}</td><td data-label="Status"><Badge value={customer.status} /></td><td data-label="Actions"><div className="product-actions"><button className="product-action" type="button" aria-label={`View ${customer.name}`} onClick={() => setViewCustomer(customer)}>View</button><button className="product-action" type="button" aria-label={`Edit ${customer.name}`} onClick={() => openModal({ kind: 'customer', record: customer })}>Edit</button><button className="product-action delete" type="button" aria-label={`Delete ${customer.name}`} disabled={busyCustomerId === customer.id} onClick={() => remove(customer)}>Delete</button></div></td></tr>;
           })}
         </Table>
       </section>
@@ -883,10 +892,9 @@ function Customers({ data, mutate, notify }) {
   );
 }
 
-function SalesDashboard({ data, openModal }) {
+function SalesDashboard({ data }) {
   const [period, setPeriod] = useState('week');
   const [service, setService] = useState('');
-  const [type, setType] = useState('');
   const today = new Date();
   const dateKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
   const daysSinceMonday = (today.getDay() + 6) % 7;
@@ -901,11 +909,24 @@ function SalesDashboard({ data, openModal }) {
     const saleDate = String(sale.date || '');
     const matchesDate = saleDate >= startKey && saleDate <= endKey;
     const matchesService = !service || String(sale.name || '').toLowerCase().includes(service.toLowerCase());
-    const matchesType = !type || sale.type === type;
-    return matchesDate && matchesService && matchesType;
+    return sale.type === 'Sale' && matchesDate && matchesService;
   });
-  const sales = matchingSales.filter((sale) => sale.type === 'Sale');
-  const waste = matchingSales.filter((sale) => sale.type === 'Waste');
+  const sales = matchingSales;
+  const rangeLabel = period === 'week' ? 'This week' : period === 'month' ? 'This month' : 'Last 12 months';
+  const productTotals = new Map();
+  for (const sale of sales) {
+    const order = data.orders.find((item) => item.id === sale.order);
+    const productId = sale.productId || order?.stockId;
+    const product = data.inventory.find((item) => item.id === productId);
+    const name = sale.productName || product?.name;
+    if (!name) continue;
+    const quantity = Number(sale.quantity ?? order?.quantity ?? 1);
+    const item = productTotals.get(name) || { name, quantity: 0, revenue: 0 };
+    item.quantity += Number.isFinite(quantity) && quantity > 0 ? quantity : 1;
+    item.revenue += Number(sale.amount || 0);
+    productTotals.set(name, item);
+  }
+  const topProducts = [...productTotals.values()].sort((first, second) => second.quantity - first.quantity || second.revenue - first.revenue).slice(0, 5);
   const revenue = sales.reduce((sum, sale) => sum + Number(sale.amount || 0), 0);
   const averageSale = sales.length ? revenue / sales.length : 0;
   const bucketCount = period === 'week' ? daysSinceMonday + 1 : period === 'month' ? today.getDate() : 12;
@@ -928,7 +949,7 @@ function SalesDashboard({ data, openModal }) {
     };
   });
   const maxRevenue = Math.max(...buckets.map((bucket) => bucket.revenue), 1);
-  const maxAverage = Math.max(...buckets.map((bucket) => bucket.average), 1);
+  const maxProductQuantity = Math.max(...topProducts.map((product) => product.quantity), 1);
   const points = buckets.map((bucket, index) => {
     const x = buckets.length === 1 ? 500 : 40 + index * 920 / (buckets.length - 1);
     const y = 205 - bucket.revenue / maxRevenue * 165;
@@ -937,21 +958,18 @@ function SalesDashboard({ data, openModal }) {
   const linePoints = points.join(' ');
   const areaPoints = `40,205 ${linePoints} 960,205`;
   const recentSales = [...matchingSales].sort((first, second) => second.date.localeCompare(first.date)).slice(0, 5);
-  const rangeLabel = period === 'week' ? 'This week' : period === 'month' ? 'This month' : 'Last 12 months';
   return (
     <>
-      <ModuleHeader title="Product Sales Dashboard" description="Monitor sales performance and material usage." action="Log waste" onAction={() => openModal({ kind: 'waste' })} />
+      <ModuleHeader title="Product Sales Dashboard" description="Monitor sales performance and best-selling products." />
       <div className="sales-controls">
         <label><span>Date range</span><select className="filter-select" aria-label="Sales date range" value={period} onChange={(event) => setPeriod(event.target.value)}><option value="week">This week</option><option value="month">This month</option><option value="year">Last 12 months</option></select></label>
         <label><span>Service</span><select className="filter-select" aria-label="Filter by service" value={service} onChange={(event) => setService(event.target.value)}><option value="">All services</option>{data.rates.map((rate) => <option key={rate.name} value={rate.name}>{rate.name}</option>)}</select></label>
-        <label><span>Activity</span><select className="filter-select" aria-label="Filter by activity type" value={type} onChange={(event) => setType(event.target.value)}><option value="">All activity</option><option value="Sale">Sales</option><option value="Waste">Waste</option></select></label>
       </div>
       <div className="stats">
         {[
           ['Total Revenue', money(revenue), rangeLabel, 'blue'],
           ['Average Sale Value', money(averageSale), `${sales.length} sale transactions`, 'green'],
           ['Sales Transactions', sales.length, 'In selected date range', 'purple'],
-          ['Material Waste', `${waste.reduce((sum, sale) => sum + Number(sale.amount || 0), 0).toLocaleString()} units`, 'In selected date range', 'yellow'],
         ].map(([label, value, note, color]) => (
           <article className="stat-card" key={label}>
             <div className="stat-head"><span>{label}</span><span className={`stat-icon ${color}`}>●</span></div>
@@ -974,12 +992,12 @@ function SalesDashboard({ data, openModal }) {
           </div>
         </section>
         <section className="card chart-card">
-          <div className="chart-head"><div><h2 className="card-title">Average sale value</h2><div className="chart-total">{money(averageSale)}</div><div className="card-sub">By {period === 'year' ? 'month' : 'day'}</div></div></div>
-          <div className="sales-average-chart" role="img" aria-label={`Average sale value by ${period === 'year' ? 'month' : 'day'}`}>
-            {buckets.map((bucket, index) => (
-              <div className="sales-average-column" key={`${bucket.label}-${index}`}>
-                <span className="sales-average-bar" title={`${bucket.label}: ${money(bucket.average)}`} style={{ height: `${bucket.average ? Math.max(4, bucket.average / maxAverage * 100) : 0}%` }} />
-                {(period !== 'month' || index % 4 === 0 || index === buckets.length - 1) && <span>{bucket.label}</span>}
+          <div className="chart-head"><div><h2 className="card-title">Top-selling products</h2><div className="chart-total">{topProducts[0]?.name || 'No product sales'}</div><div className="card-sub">{topProducts[0] ? `${topProducts[0].quantity.toLocaleString()} units sold · ${rangeLabel.toLowerCase()}` : 'No linked product sales match these filters.'}</div></div></div>
+          <div className="sales-average-chart" role="img" aria-label={`Top-selling products by units sold for ${rangeLabel.toLowerCase()}`}>
+            {topProducts.map((product) => (
+              <div className="sales-average-column" key={product.name} title={`${product.name}: ${product.quantity.toLocaleString()} units sold, ${money(product.revenue)} revenue`}>
+                <span className="sales-average-bar" style={{ height: `${Math.max(4, product.quantity / maxProductQuantity * 100)}%` }} />
+                <span>{product.name}</span>
               </div>
             ))}
           </div>
@@ -989,9 +1007,9 @@ function SalesDashboard({ data, openModal }) {
         <div className="activity-list">
           {recentSales.length ? recentSales.map((sale) => (
             <div className="activity-item" key={sale.id}>
-              <div className={`activity-icon ${sale.type === 'Sale' ? 'sale' : 'waste'}`}>●</div>
+              <div className="activity-icon sale">•</div>
               <div className="activity-copy"><strong>{sale.name}</strong><span>{sale.date} · {sale.order || '—'}</span></div>
-              <div className={`activity-value ${sale.type === 'Waste' ? 'negative' : ''}`}>{sale.type === 'Waste' ? `− ${sale.amount} units` : money(sale.amount)}</div>
+              <div className="activity-value">{money(sale.amount)}</div>
             </div>
           )) : <p className="empty">No activity for the selected filters.</p>}
         </div>
@@ -1004,13 +1022,20 @@ function Settings({ data, mutate, notify }) {
   const [values, setValues] = useState(() => ({
     businessName: data.settings.businessName,
     owner: data.settings.owner,
+    currency: data.settings.currency,
+    timezone: data.settings.timezone,
   }));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    setValues({ businessName: data.settings.businessName, owner: data.settings.owner });
-  }, [data.settings.businessName, data.settings.owner]);
+    setValues({
+      businessName: data.settings.businessName,
+      owner: data.settings.owner,
+      currency: data.settings.currency,
+      timezone: data.settings.timezone,
+    });
+  }, [data.settings.businessName, data.settings.owner, data.settings.currency, data.settings.timezone]);
 
   async function save(event) {
     event.preventDefault();
@@ -1036,11 +1061,11 @@ function Settings({ data, mutate, notify }) {
             <div className="settings-fields">
               <div className="field"><label htmlFor="business-name">Business name</label><input id="business-name" value={values.businessName} maxLength={80} onChange={(event) => setValues((current) => ({ ...current, businessName: event.target.value }))} required /></div>
               <div className="field"><label htmlFor="owner">Owner</label><input id="owner" value={values.owner} maxLength={80} onChange={(event) => setValues((current) => ({ ...current, owner: event.target.value }))} required /></div>
-              <div className="field"><label htmlFor="currency">Currency</label><input id="currency" value={data.settings.currency} readOnly /></div>
-              <div className="field"><label htmlFor="timezone">Timezone</label><input id="timezone" value={data.settings.timezone} readOnly /></div>
+              <div className="field"><label htmlFor="currency">Currency</label><input id="currency" value={values.currency || ''} onChange={(event) => setValues((current) => ({ ...current, currency: event.target.value }))} required /></div>
+              <div className="field"><label htmlFor="timezone">Timezone</label><input id="timezone" value={values.timezone || ''} onChange={(event) => setValues((current) => ({ ...current, timezone: event.target.value }))} required /></div>
             </div>
-            <p className="settings-note">Currency and timezone are fixed workspace defaults.</p>
-            <div className="form-actions settings-actions"><button className="btn primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save changes'}</button></div>
+            <p className="settings-note">Currency and timezone apply to the entire workspace.</p>
+            <div className="form-actions"><button className="btn primary" type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save changes'}</button></div>
           </form>
         </Card>
       </div>
@@ -1049,12 +1074,12 @@ function Settings({ data, mutate, notify }) {
 }
 
 function RecordModal({ kind, record, data, mutate, notify, onClose }) {
+  const [error, setError] = useState('');
   const [values, setValues] = useState(() => {
     if (record) return kind === 'order' ? { ...record, paymentMethod: record.paymentMethod || 'Cash' } : { ...record };
     if (kind === 'order') return { customer: '', item: '', due: new Date().toISOString().slice(0, 10), pickupTime: '09:00', amount: '', stockId: data.inventory[0]?.id || '', quantity: '', status: 'Pending', paymentMethod: 'Cash' };
     if (kind === 'product') return { name: '', category: 'Paper', stock: '', capacity: '', unit: 'sheets', unitCost: '' };
     if (kind === 'customer') return { name: '', contact: '', phone: '', orders: 0, status: 'Active' };
-    if (kind === 'waste') return { name: '', amount: '', stockId: data.inventory[0]?.id || '' };
     if (kind === 'rates') return { rates: data.rates };
     return {};
   });
@@ -1063,15 +1088,16 @@ function RecordModal({ kind, record, data, mutate, notify, onClose }) {
     setValues((current) => ({ ...current, [key]: value }));
   }
 
+  const productRateName = kind === 'product' ? inventoryRateName(values.name) : '';
+  const productRate = productRateName ? data.rates.find((rate) => rate.name === productRateName) : null;
+
   async function submit(event) {
     event.preventDefault();
+    setError('');
     try {
       if (kind === 'rates') {
         await mutate('/api/settings', { method: 'PUT', body: JSON.stringify({ rates: values.rates }) });
         notify('Service rates updated.');
-      } else if (kind === 'waste') {
-        await mutate('/api/waste', { method: 'POST', body: JSON.stringify(values) });
-        notify('Waste recorded and stock updated.');
       } else {
         const collection = kind === 'product' ? 'inventory' : kind === 'customer' ? 'customers' : 'orders';
         const path = record ? `/api/${collection}/${encodeURIComponent(record.id)}` : `/api/${collection}`;
@@ -1079,16 +1105,19 @@ function RecordModal({ kind, record, data, mutate, notify, onClose }) {
         notify(record ? 'Changes saved.' : 'Record added.');
       }
       onClose();
-    } catch {}
+    } catch (exception) {
+      setError(exception.message || 'Could not save this record.');
+    }
   }
 
-  const title = record ? `Edit ${kind}` : kind === 'waste' ? 'Log material waste' : kind === 'rates' ? 'Edit service rates' : `Add ${kind}`;
+  const title = record ? `Edit ${kind}` : kind === 'rates' ? 'Edit service rates' : `Add ${kind}`;
   return (
     <Modal title={title} onClose={onClose}>
       <form onSubmit={submit}>
+        {error && <p className="login-error" role="alert">{error}</p>}
         {kind === 'order' && (
           <div className="form-grid">
-            <div className="field"><label htmlFor="order-customer">Customer name</label><input id="order-customer" value={values.customer} onChange={(event) => setField('customer', event.target.value)} readOnly={Boolean(record)} required />{record && <span className="current-file">Customer identity and order ownership are locked after creation.</span>}</div>
+            <div className="field"><label htmlFor="order-customer">Customer</label><select id="order-customer" value={values.customer} onChange={(event) => setField('customer', event.target.value)} required><option value="">Choose a customer</option>{data.customers.map((customer) => <option value={customer.name} key={customer.id}>{customer.name} — {customer.contact}</option>)}</select></div>
             <div className="field"><label htmlFor="order-item">Print item / service</label><input id="order-item" value={values.item} onChange={(event) => setField('item', event.target.value)} required /></div>
             <div className="field"><label htmlFor="order-due">Due date</label><input id="order-due" type="date" value={values.due} onChange={(event) => setField('due', event.target.value)} required /></div>
             <div className="field"><label htmlFor="order-pickup-time">Pickup time</label><input id="order-pickup-time" type="time" value={values.pickupTime || '09:00'} onChange={(event) => setField('pickupTime', event.target.value)} required /></div>
@@ -1096,6 +1125,8 @@ function RecordModal({ kind, record, data, mutate, notify, onClose }) {
             <div className="field"><label htmlFor="order-material">Material to use</label><select id="order-material" value={values.stockId} onChange={(event) => setField('stockId', event.target.value)} required>{data.inventory.map((item) => <option value={item.id} key={item.id}>{item.name} ({item.stock} {item.unit})</option>)}</select></div>
             <div className="field"><label htmlFor="order-quantity">Material quantity</label><input id="order-quantity" type="number" min="0" value={values.quantity} onChange={(event) => setField('quantity', event.target.value)} required /></div>
             <div className="field"><label htmlFor="order-payment">Payment method</label><select id="order-payment" value={values.paymentMethod || 'Cash'} onChange={(event) => setField('paymentMethod', event.target.value)}><option>Cash</option><option>GCash</option></select></div>
+            <div className="field"><label htmlFor="order-status">Order status</label><select id="order-status" value={values.status || 'Pending'} onChange={(event) => setField('status', event.target.value)}><option>Pending</option><option>Printing</option><option>Completed</option><option>Cancelled</option></select></div>
+            <div className="field"><label htmlFor="order-payment-status">Payment status</label><select id="order-payment-status" value={values.paymentStatus || 'Unpaid'} onChange={(event) => setField('paymentStatus', event.target.value)}><option>Unpaid</option><option>Paid</option></select></div>
           </div>
         )}
         {kind === 'product' && (
@@ -1105,7 +1136,7 @@ function RecordModal({ kind, record, data, mutate, notify, onClose }) {
             <div className="field"><label htmlFor="product-stock">Available stock</label><input id="product-stock" type="number" min="0" value={values.stock} onChange={(event) => setField('stock', event.target.value)} required /></div>
             <div className="field"><label htmlFor="product-capacity">Stock capacity</label><input id="product-capacity" type="number" min="1" value={values.capacity} onChange={(event) => setField('capacity', event.target.value)} required /></div>
             <div className="field"><label htmlFor="product-unit">Stock unit</label><input id="product-unit" value={values.unit} onChange={(event) => setField('unit', event.target.value)} required /></div>
-            <div className="field"><label htmlFor="product-unit-cost">Purchase cost per {values.unit || 'unit'} (₱)</label><input id="product-unit-cost" type="number" min="0" step="0.01" value={values.unitCost ?? ''} onChange={(event) => setField('unitCost', event.target.value)} /><span className="current-file">Optional; leave blank if the cost is not known.</span></div>
+            <div className="field"><label htmlFor="product-unit-cost">Unit cost per {values.unit || 'unit'} (₱)</label><input id="product-unit-cost" type="number" min="0.01" step="0.01" value={productRate ? Number(productRate.price) : values.unitCost ?? ''} onChange={(event) => setField('unitCost', event.target.value)} readOnly={Boolean(productRate)} required /><span className="current-file">{productRate ? `Uses the ${productRateName} rate from the Pricing Matrix (${money(productRate.price)} per page).` : 'Enter a positive cost per stock unit.'}</span></div>
           </div>
         )}
         {kind === 'customer' && (
@@ -1116,17 +1147,10 @@ function RecordModal({ kind, record, data, mutate, notify, onClose }) {
             <div className="field"><label htmlFor="customer-status">Customer status</label><select id="customer-status" value={values.status} onChange={(event) => setField('status', event.target.value)}><option>Active</option><option>Inactive</option></select></div>
           </div>
         )}
-        {kind === 'waste' && (
-          <div className="form-grid">
-            <div className="field full"><label htmlFor="waste-name">Waste description</label><input id="waste-name" value={values.name} onChange={(event) => setField('name', event.target.value)} required /></div>
-            <div className="field"><label htmlFor="waste-amount">Quantity wasted</label><input id="waste-amount" type="number" min="1" value={values.amount} onChange={(event) => setField('amount', event.target.value)} required /></div>
-            <div className="field"><label htmlFor="waste-material">Deduct from inventory</label><select id="waste-material" value={values.stockId} onChange={(event) => setField('stockId', event.target.value)}>{data.inventory.map((item) => <option value={item.id} key={item.id}>{item.name} ({item.stock})</option>)}</select></div>
-          </div>
-        )}
         {kind === 'rates' && values.rates.map((rate, index) => (
           <div className="field" style={{ margin: '12px 0' }} key={rate.name}><label htmlFor={`rate-${index}`}>{rate.name} price (₱)</label><input id={`rate-${index}`} type="number" min="0" step="0.01" value={rate.price} onChange={(event) => setValues((current) => ({ ...current, rates: current.rates.map((item, itemIndex) => itemIndex === index ? { ...item, price: Number(event.target.value) } : item) }))} required /></div>
         ))}
-        <div className="form-actions"><button className="btn" type="button" onClick={onClose}>Cancel</button><button className="btn primary" type="submit">{record ? 'Save changes' : kind === 'waste' ? 'Log waste' : kind === 'rates' ? 'Save rates' : 'Create record'}</button></div>
+        <div className="form-actions"><button className="btn" type="button" onClick={onClose}>Cancel</button><button className="btn primary" type="submit">{record ? 'Save changes' : kind === 'rates' ? 'Save rates' : 'Create record'}</button></div>
       </form>
     </Modal>
   );
@@ -1207,7 +1231,10 @@ function CustomerPortal({ session, onLogout, onSessionChange, darkMode, onToggle
   async function downloadReceipt(order) {
     setDownloadingReceipt(true);
     try {
-      const response = await fetch(`/api/customer/orders/${encodeURIComponent(order.id)}/receipt`);
+      const response = await fetch(`/api/customer/orders/${encodeURIComponent(order.id)}/receipt`, {
+        credentials: 'same-origin',
+        headers: { 'X-PrintFlow-Portal': 'customer' },
+      });
       if (!response.ok) {
         const body = await response.json().catch(() => ({}));
         throw new Error(body.error || 'Could not download the receipt.');
